@@ -1,0 +1,3121 @@
+-- Load Rayfield UI Library
+local Rayfield = loadstring(game:HttpGet('https://sirius.menu/rayfield'))()
+
+-- Services
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local Lighting = game:GetService("Lighting")
+local ProximityPromptService = game:GetService("ProximityPromptService")
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+
+-- ==========================================
+-- STATE MANAGEMENT
+-- ==========================================
+-- Multi-Gear State
+local SelectedGears = {} -- [ToolInstance] = true
+local GearToggles = {} -- [ToolInstance] = ToggleObj
+local MultiEquipActive = false
+
+-- X-Ray State
+local XRayEnabled = false
+local PovCheckEnabled = false
+local OriginalTransparencies = {}
+
+-- ESP State
+local GlobalEspEnabled = false
+local EspOutlineColor = Color3.fromRGB(255, 0, 80)
+local EspNamesEnabled = false
+local EspNameColor = Color3.fromRGB(255, 255, 255)
+local PlayerEspState = {}
+local PlayerHighlights = {}
+local PlayerNameGuis = {}
+local SelectedEspPlayer = nil
+local PlayerToggleObj = nil
+local PlayerColorPickerObj = nil
+local ServerPlayerUiCreated = {} -- [Player] = { Toggle = obj, Picker = obj }
+
+-- Dandy's World State
+local DwMachinesXrayEnabled = false
+local DwMachineColor = Color3.fromRGB(0, 255, 140)
+local DwMachineHighlights = {} -- [Instance] = Highlight
+
+local DwTwistedsXrayEnabled = false
+local DwTwistedGlobalColor = Color3.fromRGB(255, 35, 35)
+local DwTwistedPerState = {} -- [Model] = { Enabled = bool, Color = Color3 }
+local DwTwistedHighlights = {} -- [Model] = Highlight
+local DwTwistedUiCreated = {} -- [Model] = true
+
+local DwItemsXrayEnabled = false
+local DwItemDefaultColor = Color3.fromRGB(255, 255, 100)
+local DwMedkitColor = Color3.fromRGB(0, 140, 255) -- Blue
+local DwBandageColor = Color3.fromRGB(255, 140, 0) -- Orange
+local DwItemHighlights = {} -- [Instance] = Highlight
+
+local DwAutoCollectEnabled = false
+local DwSelectedAutoItem = "All Items"
+local DwAutoCollectBusy = false
+local DwFloorItemButtonsCreated = {} -- [Instance] = true
+
+-- Exploits State
+local MultiJumpEnabled = false
+local MaxExtraJumps = 2
+local JumpsUsed = 0
+local InfJumpEnabled = false
+local FlyGuiLoaded = false
+local FullBrightEnabled = false
+local OriginalLightingProps = nil
+local AimbotEnabled = false
+local OrbitGuiLoaded = false
+
+-- Walk Speed, Jump Power, Instant Interact
+local WalkSpeedEnabled = false
+local WalkSpeedValue = 16
+local DefaultWalkSpeed = 16
+
+local JumpPowerEnabled = false
+local JumpPowerValue = 50
+local DefaultJumpPower = 50
+
+local InstantInteractEnabled = false
+local SavedPromptDurations = {} -- [ProximityPrompt] = number
+
+-- Orbit Around Players State
+local OrbitPlayerEnabled = false
+local SelectedOrbitPlayer = nil
+local OrbitPlayerSpeed = 10
+local OrbitPlayerRadiusX = 10
+local OrbitPlayerRadiusY = 0
+local OrbitPlayerRadiusZ = 10
+local OrbitPlayerAngle = 0
+local OrbitPlayerDropdown = nil
+
+-- Noclip State
+local NoclipEnabled = false
+local NoclipOriginalCollide = {} -- [BasePart] = boolean
+
+-- Touch Fling State
+local TouchFlingEnabled = false
+local TouchFlingPower = 500
+local TouchFlingCooldowns = {} -- [Player] = tick()
+
+-- Invisible (Body Underground) State
+local InvisibleUndergroundEnabled = false
+local UndergroundOffsetX = 1
+local UndergroundOffsetY = 25
+local UndergroundOffsetZ = 1
+
+-- Reduce Lag State
+local SavedTextureObjects = {}
+local TextureToggleEnabled = false
+local PovCullEnabled = false
+local HiddenPovParts = {}
+
+-- ==========================================
+-- WINDOW & TABS
+-- ==========================================
+local Window = Rayfield:CreateWindow({
+	Name = "Multi-Gear & Visual Suite",
+	LoadingTitle = "Loading Systems...",
+	LoadingSubtitle = "Multi-Equip, X-Ray, ESP, Dandy's World & Exploits",
+	ConfigurationSaving = {
+		Enabled = false
+	},
+	KeySystem = false
+})
+
+local ControlTab = Window:CreateTab("Controls", 4483362458)
+local InventoryTab = Window:CreateTab("Inventory Gears", 4483362458)
+local XRayEspTab = Window:CreateTab("X-Ray & ESP", 4483362458)
+local DandysWorldTab = Window:CreateTab("🧁Dandys World🎂", 4483362458)
+local ReduceLagTab = Window:CreateTab("Reduces Lag", 4483362458)
+local ExploitsTab = Window:CreateTab("Exploits", 4483362458)
+
+-- ==========================================
+-- MULTI-GEAR & INVENTORY SCANNER
+-- ==========================================
+local function EquipSelectedGears()
+	local Character = LocalPlayer.Character
+	if not Character then return end
+
+	for tool, isSelected in pairs(SelectedGears) do
+		if isSelected and tool and tool.Parent then
+			tool.Parent = Character
+		end
+	end
+end
+
+local function UnequipSelectedGears()
+	local Backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+	if not Backpack then return end
+
+	for tool, isSelected in pairs(SelectedGears) do
+		if isSelected and tool and tool.Parent == LocalPlayer.Character then
+			tool.Parent = Backpack
+		end
+	end
+end
+
+local function RegisterTool(tool)
+	if not tool:IsA("Tool") then return end
+	if GearToggles[tool] then return end
+
+	SelectedGears[tool] = false
+
+	local toggle = InventoryTab:CreateToggle({
+		Name = tool.Name,
+		CurrentValue = false,
+		Callback = function(Value)
+			SelectedGears[tool] = Value
+			if MultiEquipActive then
+				if Value then
+					local Character = LocalPlayer.Character
+					if Character then
+						tool.Parent = Character
+					end
+				else
+					local Backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+					if Backpack then
+						tool.Parent = Backpack
+					end
+				end
+			end
+		end
+	})
+
+	GearToggles[tool] = toggle
+
+	tool.Destroying:Connect(function()
+		SelectedGears[tool] = nil
+		GearToggles[tool] = nil
+	end)
+end
+
+local function ScanInventory()
+	local Backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+	local Character = LocalPlayer.Character
+
+	if Backpack then
+		for _, item in ipairs(Backpack:GetChildren()) do
+			RegisterTool(item)
+		end
+	end
+
+	if Character then
+		for _, item in ipairs(Character:GetChildren()) do
+			RegisterTool(item)
+		end
+	end
+end
+
+ControlTab:CreateSection("Multi-Gear Actions")
+
+ControlTab:CreateToggle({
+	Name = "Equip Selected Gears Simultaneously",
+	CurrentValue = false,
+	Flag = "MultiEquipToggle",
+	Callback = function(Value)
+		MultiEquipActive = Value
+		if MultiEquipActive then
+			EquipSelectedGears()
+		else
+			UnequipSelectedGears()
+		end
+	end
+})
+
+ControlTab:CreateButton({
+	Name = "Activate All Selected Gears Now",
+	Callback = function()
+		for tool, isSelected in pairs(SelectedGears) do
+			if isSelected and tool and tool.Parent == LocalPlayer.Character then
+				tool:Activate()
+			end
+		end
+	end
+})
+
+ControlTab:CreateButton({
+	Name = "Clear All Selections",
+	Callback = function()
+		for tool, _ in pairs(SelectedGears) do
+			SelectedGears[tool] = false
+		end
+		for _, toggleObj in pairs(GearToggles) do
+			if toggleObj and toggleObj.Set then
+				toggleObj:Set(false)
+			end
+		end
+		UnequipSelectedGears()
+	end
+})
+
+InventoryTab:CreateSection("Gear Scanner")
+
+InventoryTab:CreateButton({
+	Name = "Scan Items",
+	Callback = function()
+		ScanInventory()
+		Rayfield:Notify({
+			Title = "Inventory Scan",
+			Content = "Scanned Backpack and Character for tools.",
+			Duration = 2.5
+		})
+	end
+})
+
+InventoryTab:CreateSection("Select Gears to Multi-Use")
+
+ScanInventory()
+
+LocalPlayer.ChildAdded:Connect(function(child)
+	if child:IsA("Backpack") then
+		ScanInventory()
+		child.ChildAdded:Connect(RegisterTool)
+	end
+end)
+
+if LocalPlayer:FindFirstChildOfClass("Backpack") then
+	LocalPlayer:FindFirstChildOfClass("Backpack").ChildAdded:Connect(RegisterTool)
+end
+
+LocalPlayer.CharacterAdded:Connect(function(char)
+	task.wait(0.5)
+	ScanInventory()
+	char.ChildAdded:Connect(RegisterTool)
+	if MultiEquipActive then
+		EquipSelectedGears()
+	end
+end)
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+	if input.UserInputType == Enum.UserInputType.MouseButton1 and MultiEquipActive then
+		for tool, isSelected in pairs(SelectedGears) do
+			if isSelected and tool and tool.Parent == LocalPlayer.Character then
+				tool:Activate()
+			end
+		end
+	end
+end)
+
+-- ==========================================
+-- XRAY SECTION
+-- ==========================================
+XRayEspTab:CreateSection("XRAY")
+
+local function IsPartInCharacter(part)
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr.Character and part:IsDescendantOf(plr.Character) then
+			return true
+		end
+	end
+	return false
+end
+
+local function IsWallOrFloor(part)
+	if not part:IsA("BasePart") then return false end
+	if part.Anchored == false then return false end
+	if IsPartInCharacter(part) then return false end
+	if part.Name == "Terrain" then return false end
+	return true
+end
+
+local function RestorePartTransparency(part)
+	if OriginalTransparencies[part] ~= nil then
+		if part and part.Parent then
+			part.LocalTransparencyModifier = 0
+			part.Transparency = OriginalTransparencies[part]
+		end
+		OriginalTransparencies[part] = nil
+	end
+end
+
+local function RestoreAllXRay()
+	for part, origT in pairs(OriginalTransparencies) do
+		if part and part.Parent then
+			part.Transparency = origT
+		end
+	end
+	table.clear(OriginalTransparencies)
+end
+
+local function IsPartInPov(part)
+	local cam = workspace.CurrentCamera
+	if not cam then return false end
+
+	local viewportPoint, onScreen = cam:WorldToViewportPoint(part.Position)
+	if not onScreen then return false end
+	if viewportPoint.Z <= 0 then return false end
+
+	local vpSize = cam.ViewportSize
+	if viewportPoint.X < 0 or viewportPoint.X > vpSize.X or viewportPoint.Y < 0 or viewportPoint.Y > vpSize.Y then
+		return false
+	end
+
+	local origin = cam.CFrame.Position
+	local direction = part.Position - origin
+	if direction.Magnitude > 500 then return false end
+
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local ignoreList = {}
+	if LocalPlayer.Character then
+		table.insert(ignoreList, LocalPlayer.Character)
+	end
+	params.FilterDescendantsInstances = ignoreList
+
+	local result = workspace:Raycast(origin, direction, params)
+	if result and result.Instance == part then
+		return true
+	end
+
+	return onScreen
+end
+
+local function UpdateXRay()
+	if not XRayEnabled then
+		RestoreAllXRay()
+		return
+	end
+
+	local cam = workspace.CurrentCamera
+	if not cam then return end
+
+	local camPos = cam.CFrame.Position
+	local radius = 140
+	local regionMin = camPos - Vector3.new(radius, radius, radius)
+	local regionMax = camPos + Vector3.new(radius, radius, radius)
+
+	local overlapParams = OverlapParams.new()
+	overlapParams.FilterType = Enum.RaycastFilterType.Exclude
+	if LocalPlayer.Character then
+		overlapParams.FilterDescendantsInstances = {LocalPlayer.Character}
+	end
+
+	local partsInBox = workspace:GetPartBoundsInBox(CFrame.new((regionMin + regionMax) * 0.5), regionMax - regionMin, overlapParams)
+	local activeSet = {}
+
+	for _, part in ipairs(partsInBox) do
+		if IsWallOrFloor(part) then
+			local shouldXRay = true
+			if PovCheckEnabled then
+				shouldXRay = IsPartInPov(part)
+			end
+
+			if shouldXRay then
+				activeSet[part] = true
+				if OriginalTransparencies[part] == nil then
+					OriginalTransparencies[part] = part.Transparency
+				end
+				part.Transparency = 0.5
+			else
+				RestorePartTransparency(part)
+			end
+		end
+	end
+
+	for part, _ in pairs(OriginalTransparencies) do
+		if not activeSet[part] then
+			RestorePartTransparency(part)
+		end
+	end
+end
+
+XRayEspTab:CreateToggle({
+	Name = "X-Ray (50% Transparency on Walls & Floors)",
+	CurrentValue = false,
+	Flag = "XRayToggle",
+	Callback = function(Value)
+		XRayEnabled = Value
+		if not XRayEnabled then
+			RestoreAllXRay()
+		else
+			UpdateXRay()
+		end
+	end
+})
+
+XRayEspTab:CreateToggle({
+	Name = "When i dont see walls and floors on my pov it stops xraying it.",
+	CurrentValue = false,
+	Flag = "XRayPovToggle",
+	Callback = function(Value)
+		PovCheckEnabled = Value
+		if XRayEnabled then
+			UpdateXRay()
+		end
+	end
+})
+
+-- ==========================================
+-- PLAYER ESP SECTION
+-- ==========================================
+XRayEspTab:CreateSection("Player ESP & Outlines")
+
+local function EnsurePlayerState(plr)
+	if not PlayerEspState[plr] then
+		PlayerEspState[plr] = {
+			Enabled = GlobalEspEnabled,
+			Color = EspOutlineColor
+		}
+	end
+	return PlayerEspState[plr]
+end
+
+local function ApplyPlayerVisuals(plr)
+	if plr == LocalPlayer then return end
+	local char = plr.Character
+	if not char then return end
+
+	local state = EnsurePlayerState(plr)
+	local showOutline = GlobalEspEnabled and state.Enabled
+	local outlineCol = state.Color or EspOutlineColor
+
+	local highlight = PlayerHighlights[plr]
+	if showOutline then
+		if not highlight or not highlight.Parent then
+			highlight = Instance.new("Highlight")
+			highlight.Name = "GeminiEspHighlight"
+			highlight.Adornee = char
+			highlight.FillTransparency = 1
+			highlight.OutlineTransparency = 0
+			highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+			highlight.Parent = char
+			PlayerHighlights[plr] = highlight
+		end
+		highlight.Adornee = char
+		highlight.OutlineColor = outlineCol
+	else
+		if highlight then
+			highlight:Destroy()
+			PlayerHighlights[plr] = nil
+		end
+	end
+
+	local head = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+	local nameGui = PlayerNameGuis[plr]
+	if showOutline and EspNamesEnabled and head then
+		if not nameGui or not nameGui.Parent then
+			nameGui = Instance.new("BillboardGui")
+			nameGui.Name = "GeminiEspNameGui"
+			nameGui.Adornee = head
+			nameGui.Size = UDim2.new(0, 180, 0, 32)
+			nameGui.StudsOffset = Vector3.new(0, 2.5, 0)
+			nameGui.AlwaysOnTop = true
+			nameGui.Parent = head
+
+			local label = Instance.new("TextLabel")
+			label.Name = "PlayerNameLabel"
+			label.Size = UDim2.new(1, 0, 1, 0)
+			label.BackgroundTransparency = 1
+			label.Text = plr.DisplayName .. " (@" .. plr.Name .. ")"
+			label.Font = Enum.Font.GothamBold
+			label.TextSize = 14
+			label.TextStrokeTransparency = 0.2
+			label.Parent = nameGui
+
+			PlayerNameGuis[plr] = nameGui
+		end
+		nameGui.Adornee = head
+		local label = nameGui:FindFirstChild("PlayerNameLabel")
+		if label then
+			label.TextColor3 = EspNameColor
+		end
+	else
+		if nameGui then
+			nameGui:Destroy()
+			PlayerNameGuis[plr] = nil
+		end
+	end
+end
+
+local function RefreshAllPlayersEsp()
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer then
+			EnsurePlayerState(plr)
+			ApplyPlayerVisuals(plr)
+		end
+	end
+end
+
+local function GetPlayerNamesList()
+	local list = {}
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer then
+			table.insert(list, plr.Name)
+		end
+	end
+	if #list == 0 then
+		table.insert(list, "None")
+	end
+	return list
+end
+
+XRayEspTab:CreateToggle({
+	Name = "Xray People (See All Players ESP Outlines)",
+	CurrentValue = false,
+	Flag = "GlobalEspToggle",
+	Callback = function(Value)
+		GlobalEspEnabled = Value
+		RefreshAllPlayersEsp()
+	end
+})
+
+XRayEspTab:CreateColorPicker({
+	Name = "ESP Outlines Color (RGB)",
+	Color = EspOutlineColor,
+	Flag = "GlobalEspColor",
+	Callback = function(Value)
+		EspOutlineColor = Value
+		for plr, state in pairs(PlayerEspState) do
+			if plr ~= LocalPlayer then
+				state.Color = Value
+			end
+		end
+		RefreshAllPlayersEsp()
+	end
+})
+
+XRayEspTab:CreateButton({
+	Name = "Select All Players Automatically & Outline",
+	Callback = function()
+		GlobalEspEnabled = true
+		for _, plr in ipairs(Players:GetPlayers()) do
+			if plr ~= LocalPlayer then
+				local st = EnsurePlayerState(plr)
+				st.Enabled = true
+				st.Color = EspOutlineColor
+				if ServerPlayerUiCreated[plr] and ServerPlayerUiCreated[plr].Toggle and ServerPlayerUiCreated[plr].Toggle.Set then
+					ServerPlayerUiCreated[plr].Toggle:Set(true)
+				end
+			end
+		end
+		RefreshAllPlayersEsp()
+		Rayfield:Notify({
+			Title = "ESP",
+			Content = "All players selected and outlined.",
+			Duration = 2.5
+		})
+	end
+})
+
+XRayEspTab:CreateToggle({
+	Name = "Show Player Names (Outline Players)",
+	CurrentValue = false,
+	Flag = "EspNamesToggle",
+	Callback = function(Value)
+		EspNamesEnabled = Value
+		RefreshAllPlayersEsp()
+	end
+})
+
+XRayEspTab:CreateColorPicker({
+	Name = "Player Names Color (RGB)",
+	Color = EspNameColor,
+	Flag = "EspNameColor",
+	Callback = function(Value)
+		EspNameColor = Value
+		RefreshAllPlayersEsp()
+	end
+})
+
+XRayEspTab:CreateSection("Per-Player Outline & RGB Control")
+
+local PlayerDropdown = XRayEspTab:CreateDropdown({
+	Name = "Select Player",
+	Options = GetPlayerNamesList(),
+	CurrentOption = {GetPlayerNamesList()[1]},
+	MultipleOptions = false,
+	Flag = "SelectedEspPlayerDropdown",
+	Callback = function(Option)
+		local chosenName = type(Option) == "table" and Option[1] or Option
+		local targetPlr = Players:FindFirstChild(chosenName)
+		SelectedEspPlayer = targetPlr
+		if targetPlr then
+			local st = EnsurePlayerState(targetPlr)
+			if PlayerToggleObj and PlayerToggleObj.Set then
+				PlayerToggleObj:Set(st.Enabled)
+			end
+			if PlayerColorPickerObj and PlayerColorPickerObj.Set then
+				PlayerColorPickerObj:Set(st.Color)
+			end
+		end
+	end
+})
+
+PlayerToggleObj = XRayEspTab:CreateToggle({
+	Name = "Selected Player Outline On/Off",
+	CurrentValue = true,
+	Flag = "SelectedPlayerOutlineToggle",
+	Callback = function(Value)
+		if SelectedEspPlayer and SelectedEspPlayer ~= LocalPlayer then
+			local st = EnsurePlayerState(SelectedEspPlayer)
+			st.Enabled = Value
+			if Value then GlobalEspEnabled = true end
+			ApplyPlayerVisuals(SelectedEspPlayer)
+		end
+	end
+})
+
+PlayerColorPickerObj = XRayEspTab:CreateColorPicker({
+	Name = "Selected Player Outline Color (RGB)",
+	Color = EspOutlineColor,
+	Flag = "SelectedPlayerOutlineColor",
+	Callback = function(Value)
+		if SelectedEspPlayer and SelectedEspPlayer ~= LocalPlayer then
+			local st = EnsurePlayerState(SelectedEspPlayer)
+			st.Color = Value
+			ApplyPlayerVisuals(SelectedEspPlayer)
+		end
+	end
+})
+
+XRayEspTab:CreateSection("Server Players List (Individual Outline & RGB)")
+
+local function RegisterServerPlayerEspControls(plr)
+	if plr == LocalPlayer or ServerPlayerUiCreated[plr] then return end
+	local st = EnsurePlayerState(plr)
+
+	local pToggle = XRayEspTab:CreateToggle({
+		Name = "Outline: " .. plr.DisplayName .. " (@" .. plr.Name .. ")",
+		CurrentValue = st.Enabled,
+		Callback = function(Value)
+			st.Enabled = Value
+			if Value then
+				GlobalEspEnabled = true
+			end
+			ApplyPlayerVisuals(plr)
+		end
+	})
+
+	local pPicker = XRayEspTab:CreateColorPicker({
+		Name = "RGB Color: " .. plr.Name,
+		Color = st.Color,
+		Callback = function(Value)
+			st.Color = Value
+			ApplyPlayerVisuals(plr)
+		end
+	})
+
+	ServerPlayerUiCreated[plr] = {
+		Toggle = pToggle,
+		Picker = pPicker
+	}
+end
+
+local function ScanServerForPlayersEsp()
+	local count = 0
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer then
+			RegisterServerPlayerEspControls(plr)
+			count += 1
+		end
+	end
+	return count
+end
+
+XRayEspTab:CreateButton({
+	Name = "Scan Server For People (Create Outline Buttons)",
+	Callback = function()
+		local count = ScanServerForPlayersEsp()
+		Rayfield:Notify({
+			Title = "Server Player Scan",
+			Content = "Scanned server: " .. tostring(count) .. " player(s) available for individual ESP & RGB.",
+			Duration = 2.5
+		})
+	end
+})
+
+ScanServerForPlayersEsp()
+
+local function SyncPlayerDropdown()
+	local opts = GetPlayerNamesList()
+	PlayerDropdown:Refresh(opts, true)
+	if opts[1] ~= "None" and not SelectedEspPlayer then
+		SelectedEspPlayer = Players:FindFirstChild(opts[1])
+	end
+	if OrbitPlayerDropdown then
+		OrbitPlayerDropdown:Refresh(opts, true)
+		if opts[1] ~= "None" and not SelectedOrbitPlayer then
+			SelectedOrbitPlayer = Players:FindFirstChild(opts[1])
+		end
+	end
+end
+
+for _, plr in ipairs(Players:GetPlayers()) do
+	if plr ~= LocalPlayer then
+		EnsurePlayerState(plr)
+		plr.CharacterAdded:Connect(function()
+			task.wait(0.3)
+			ApplyPlayerVisuals(plr)
+		end)
+		if plr.Character then
+			ApplyPlayerVisuals(plr)
+		end
+	end
+end
+
+Players.PlayerAdded:Connect(function(plr)
+	if plr ~= LocalPlayer then
+		EnsurePlayerState(plr)
+		SyncPlayerDropdown()
+		RegisterServerPlayerEspControls(plr)
+		plr.CharacterAdded:Connect(function()
+			task.wait(0.3)
+			ApplyPlayerVisuals(plr)
+		end)
+	end
+end)
+
+Players.PlayerRemoving:Connect(function(plr)
+	PlayerEspState[plr] = nil
+	TouchFlingCooldowns[plr] = nil
+	ServerPlayerUiCreated[plr] = nil
+	if PlayerHighlights[plr] then
+		PlayerHighlights[plr]:Destroy()
+		PlayerHighlights[plr] = nil
+	end
+	if PlayerNameGuis[plr] then
+		PlayerNameGuis[plr]:Destroy()
+		PlayerNameGuis[plr] = nil
+	end
+	if SelectedEspPlayer == plr then
+		SelectedEspPlayer = nil
+	end
+	if SelectedOrbitPlayer == plr then
+		SelectedOrbitPlayer = nil
+	end
+	SyncPlayerDropdown()
+end)
+
+-- ==========================================
+-- 🧁DANDYS WORLD🎂 SECTION
+-- ==========================================
+DandysWorldTab:CreateSection("🧁Dandys World🎂")
+
+local function GetInstanceCenterPosition(inst)
+	if not inst then return nil end
+	if inst:IsA("BasePart") then
+		return inst.Position
+	elseif inst:IsA("Model") then
+		if inst.PrimaryPart then
+			return inst.PrimaryPart.Position
+		end
+		local cf = inst:GetBoundingBox()
+		return cf.Position
+	end
+	local part = inst:FindFirstChildWhichIsA("BasePart", true)
+	return part and part.Position or nil
+end
+
+local function IsDandyMachine(inst)
+	if not (inst:IsA("Model") or inst:IsA("BasePart")) then return false end
+	if IsPartInCharacter(inst) then return false end
+	local n = inst.Name:lower()
+	local parentN = inst.Parent and inst.Parent.Name:lower() or ""
+	if n:find("generator") or n:find("machine") or n:find("ichor") then
+		if inst:IsA("Model") then
+			return inst:FindFirstChildWhichIsA("BasePart", true) ~= nil
+		elseif inst:IsA("BasePart") and (not inst.Parent or not inst.Parent:IsA("Model") or not (inst.Parent.Name:lower():find("generator") or inst.Parent.Name:lower():find("machine"))) then
+			return true
+		end
+	end
+	if parentN == "generators" or parentN == "machines" then
+		return inst:IsA("Model") or inst:IsA("BasePart")
+	end
+	return false
+end
+
+local function ClearHighlightMap(map)
+	for obj, hl in pairs(map) do
+		if hl then
+			hl:Destroy()
+		end
+		map[obj] = nil
+	end
+end
+
+local function UpdateDwMachinesXray()
+	if not DwMachinesXrayEnabled then
+		ClearHighlightMap(DwMachineHighlights)
+		return
+	end
+
+	local seen = {}
+	for _, desc in ipairs(workspace:GetDescendants()) do
+		if IsDandyMachine(desc) then
+			seen[desc] = true
+			local hl = DwMachineHighlights[desc]
+			if not hl or not hl.Parent then
+				hl = Instance.new("Highlight")
+				hl.Name = "GeminiDwMachineHighlight"
+				hl.Adornee = desc
+				hl.FillTransparency = 0.65
+				hl.OutlineTransparency = 0
+				hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+				hl.Parent = desc
+				DwMachineHighlights[desc] = hl
+			end
+			hl.Adornee = desc
+			hl.FillColor = DwMachineColor
+			hl.OutlineColor = DwMachineColor
+		end
+	end
+
+	for obj, hl in pairs(DwMachineHighlights) do
+		if not seen[obj] or not obj.Parent then
+			if hl then hl:Destroy() end
+			DwMachineHighlights[obj] = nil
+		end
+	end
+end
+
+DandysWorldTab:CreateToggle({
+	Name = "Xray Machines",
+	CurrentValue = false,
+	Flag = "DwXrayMachinesToggle",
+	Callback = function(Value)
+		DwMachinesXrayEnabled = Value
+		UpdateDwMachinesXray()
+	end
+})
+
+DandysWorldTab:CreateColorPicker({
+	Name = "Xray Machines Color (RGB)",
+	Color = DwMachineColor,
+	Flag = "DwMachinesColorPicker",
+	Callback = function(Value)
+		DwMachineColor = Value
+		if DwMachinesXrayEnabled then
+			UpdateDwMachinesXray()
+		end
+	end
+})
+
+-- Twisteds Detection & Per-Twisted RGB Outlines
+local function IsDandyTwisted(model)
+	if not model:IsA("Model") then return false end
+	if Players:GetPlayerFromCharacter(model) then return false end
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	if not hum then return false end
+
+	local n = model.Name:lower()
+	local parentN = model.Parent and model.Parent.Name:lower() or ""
+	if n:find("twisted") or n:find("monster") or n:find("enemy") or parentN:find("twisted") or parentN:find("monsters") or parentN:find("enemies") then
+		return true
+	end
+	return false
+end
+
+local function EnsureTwistedState(model)
+	if not DwTwistedPerState[model] then
+		DwTwistedPerState[model] = {
+			Enabled = true,
+			Color = DwTwistedGlobalColor
+		}
+	end
+	return DwTwistedPerState[model]
+end
+
+local function UpdateDwTwistedsXray()
+	if not DwTwistedsXrayEnabled then
+		ClearHighlightMap(DwTwistedHighlights)
+		return
+	end
+
+	local seen = {}
+	for _, desc in ipairs(workspace:GetDescendants()) do
+		if IsDandyTwisted(desc) then
+			seen[desc] = true
+			local st = EnsureTwistedState(desc)
+			if st.Enabled then
+				local hl = DwTwistedHighlights[desc]
+				if not hl or not hl.Parent then
+					hl = Instance.new("Highlight")
+					hl.Name = "GeminiDwTwistedHighlight"
+					hl.Adornee = desc
+					hl.FillTransparency = 0.6
+					hl.OutlineTransparency = 0
+					hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+					hl.Parent = desc
+					DwTwistedHighlights[desc] = hl
+				end
+				hl.Adornee = desc
+				hl.FillColor = st.Color
+				hl.OutlineColor = st.Color
+			else
+				if DwTwistedHighlights[desc] then
+					DwTwistedHighlights[desc]:Destroy()
+					DwTwistedHighlights[desc] = nil
+				end
+			end
+		end
+	end
+
+	for obj, hl in pairs(DwTwistedHighlights) do
+		if not seen[obj] or not obj.Parent then
+			if hl then hl:Destroy() end
+			DwTwistedHighlights[obj] = nil
+			DwTwistedPerState[obj] = nil
+		end
+	end
+end
+
+local function ScanFloorForTwisteds()
+	local found = 0
+	for _, desc in ipairs(workspace:GetDescendants()) do
+		if IsDandyTwisted(desc) then
+			found += 1
+			local st = EnsureTwistedState(desc)
+			if not DwTwistedUiCreated[desc] then
+				DwTwistedUiCreated[desc] = true
+				local labelName = desc.Name .. " (#" .. tostring(found) .. ")"
+
+				DandysWorldTab:CreateToggle({
+					Name = "Twisted Outline: " .. labelName,
+					CurrentValue = st.Enabled,
+					Callback = function(Value)
+						st.Enabled = Value
+						if Value then DwTwistedsXrayEnabled = true end
+						UpdateDwTwistedsXray()
+					end
+				})
+
+				DandysWorldTab:CreateColorPicker({
+					Name = "Twisted RGB: " .. labelName,
+					Color = st.Color,
+					Callback = function(Value)
+						st.Color = Value
+						UpdateDwTwistedsXray()
+					end
+				})
+			end
+		end
+	end
+	return found
+end
+
+DandysWorldTab:CreateToggle({
+	Name = "Xray Twisteds",
+	CurrentValue = false,
+	Flag = "DwXrayTwistedsToggle",
+	Callback = function(Value)
+		DwTwistedsXrayEnabled = Value
+		if Value then
+			ScanFloorForTwisteds()
+		end
+		UpdateDwTwistedsXray()
+	end
+})
+
+DandysWorldTab:CreateColorPicker({
+	Name = "All Twisteds Color (RGB)",
+	Color = DwTwistedGlobalColor,
+	Flag = "DwTwistedsGlobalColor",
+	Callback = function(Value)
+		DwTwistedGlobalColor = Value
+		for model, st in pairs(DwTwistedPerState) do
+			st.Color = Value
+		end
+		if DwTwistedsXrayEnabled then
+			UpdateDwTwistedsXray()
+		end
+	end
+})
+
+DandysWorldTab:CreateButton({
+	Name = "Scan Floor/Lab For Twisteds (Individual RGB Controls)",
+	Callback = function()
+		local count = ScanFloorForTwisteds()
+		Rayfield:Notify({
+			Title = "Twisted Scanner",
+			Content = "Found " .. tostring(count) .. " Twisted(s) on this Floor/Lab.",
+			Duration = 2.5
+		})
+	end
+})
+
+-- Items Detection, Xray Items (Medkit = Blue, Bandage = Orange) & Auto Collect
+local DwItemKeywords = {
+	"medkit", "bandage", "tape", "gumball", "pop", "bottle", "chocolate",
+	"protein", "candy", "air horn", "airhorn", "eject", "smoke", "valve",
+	"instruction", "jumper", "capsule", "research", "item", "ornament"
+}
+
+local function IsDandyFloorItem(inst)
+	if not (inst:IsA("Model") or inst:IsA("BasePart") or inst:IsA("Tool")) then return false end
+	if IsPartInCharacter(inst) then return false end
+	if IsDandyMachine(inst) or IsDandyTwisted(inst) then return false end
+	if inst:IsA("BasePart") and inst.Parent and IsDandyFloorItem(inst.Parent) then
+		return false
+	end
+
+	local n = inst.Name:lower()
+	local parentN = inst.Parent and inst.Parent.Name:lower() or ""
+
+	if parentN == "items" or parentN == "pickups" or parentN == "drops" or parentN == "capsules" then
+		return true
+	end
+
+	for _, kw in ipairs(DwItemKeywords) do
+		if n:find(kw) then
+			local pos = GetInstanceCenterPosition(inst)
+			if pos then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function GetDwItemHighlightColor(inst)
+	local n = inst.Name:lower()
+	if n:find("medkit") or n:find("med kit") then
+		return DwMedkitColor -- Blue
+	elseif n:find("bandage") then
+		return DwBandageColor -- Orange
+	end
+	return DwItemDefaultColor
+end
+
+local function UpdateDwItemsXray()
+	if not DwItemsXrayEnabled then
+		ClearHighlightMap(DwItemHighlights)
+		return
+	end
+
+	local seen = {}
+	for _, desc in ipairs(workspace:GetDescendants()) do
+		if IsDandyFloorItem(desc) then
+			seen[desc] = true
+			local col = GetDwItemHighlightColor(desc)
+			local hl = DwItemHighlights[desc]
+			if not hl or not hl.Parent then
+				hl = Instance.new("Highlight")
+				hl.Name = "GeminiDwItemHighlight"
+				hl.Adornee = desc
+				hl.FillTransparency = 0.55
+				hl.OutlineTransparency = 0
+				hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+				hl.Parent = desc
+				DwItemHighlights[desc] = hl
+			end
+			hl.Adornee = desc
+			hl.FillColor = col
+			hl.OutlineColor = col
+		end
+	end
+
+	for obj, hl in pairs(DwItemHighlights) do
+		if not seen[obj] or not obj.Parent then
+			if hl then hl:Destroy() end
+			DwItemHighlights[obj] = nil
+		end
+	end
+end
+
+DandysWorldTab:CreateToggle({
+	Name = "Xray Items (Medkit = Blue, Bandage = Orange)",
+	CurrentValue = false,
+	Flag = "DwXrayItemsToggle",
+	Callback = function(Value)
+		DwItemsXrayEnabled = Value
+		UpdateDwItemsXray()
+	end
+})
+
+DandysWorldTab:CreateColorPicker({
+	Name = "Other Items Color (RGB)",
+	Color = DwItemDefaultColor,
+	Flag = "DwItemsColorPicker",
+	Callback = function(Value)
+		DwItemDefaultColor = Value
+		if DwItemsXrayEnabled then
+			UpdateDwItemsXray()
+		end
+	end
+})
+
+-- Collect Helper (Teleport to item, trigger prompt/touch, return to saved CFrame)
+local function CollectSpecificDwItem(itemInst)
+	if not itemInst or not itemInst.Parent then return false end
+	local char = LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local targetPos = GetInstanceCenterPosition(itemInst)
+	if not hrp or not targetPos then return false end
+
+	local savedCFrame = hrp.CFrame
+	hrp.CFrame = CFrame.new(targetPos + Vector3.new(0, 2.5, 0))
+	task.wait(0.08)
+
+	local prompt = itemInst:FindFirstChildWhichIsA("ProximityPrompt", true)
+	if not prompt and itemInst.Parent then
+		prompt = itemInst.Parent:FindFirstChildWhichIsA("ProximityPrompt")
+	end
+
+	if prompt then
+		prompt.HoldDuration = 0
+		pcall(function()
+			fireproximityprompt(prompt)
+		end)
+	end
+
+	local clickDet = itemInst:FindFirstChildWhichIsA("ClickDetector", true)
+	if clickDet then
+		pcall(function()
+			fireclickdetector(clickDet)
+		end)
+	end
+
+	if firetouchinterest then
+		local touchPart = itemInst:IsA("BasePart") and itemInst or itemInst:FindFirstChildWhichIsA("BasePart", true)
+		if touchPart then
+			pcall(function()
+				firetouchinterest(hrp, touchPart, 0)
+				task.wait(0.03)
+				firetouchinterest(hrp, touchPart, 1)
+			end)
+		end
+	end
+
+	task.wait(0.08)
+	if hrp and hrp.Parent then
+		hrp.CFrame = savedCFrame
+	end
+	return true
+end
+
+local function DoesItemMatchFilter(inst, filterName)
+	if filterName == "All Items" then return true end
+	local n = inst.Name:lower()
+	local f = filterName:lower()
+	return n:find(f, 1, true) ~= nil
+end
+
+local function RunAutoCollectStep()
+	if not DwAutoCollectEnabled or DwAutoCollectBusy then return end
+	DwAutoCollectBusy = true
+
+	for _, desc in ipairs(workspace:GetDescendants()) do
+		if not DwAutoCollectEnabled then break end
+		if IsDandyFloorItem(desc) and DoesItemMatchFilter(desc, DwSelectedAutoItem) then
+			CollectSpecificDwItem(desc)
+			task.wait(0.12)
+		end
+	end
+
+	DwAutoCollectBusy = false
+end
+
+local DwItemFilterOptions = {
+	"All Items",
+	"Medkit",
+	"Bandage",
+	"Tape",
+	"Gumballs",
+	"Pop",
+	"Bottle",
+	"Chocolate",
+	"Protein",
+	"Speed Candy",
+	"Skill Check Candy",
+	"Stealth Candy",
+	"Stamina Candy",
+	"Extraction",
+	"Air Horn",
+	"Eject Button",
+	"Smoke Bomb",
+	"Valve",
+	"Instructions",
+	"Jumper Cable",
+	"Capsule"
+}
+
+DandysWorldTab:CreateDropdown({
+	Name = "Select Item To Auto Collect",
+	Options = DwItemFilterOptions,
+	CurrentOption = {"All Items"},
+	MultipleOptions = false,
+	Flag = "DwAutoCollectDropdown",
+	Callback = function(Option)
+		DwSelectedAutoItem = type(Option) == "table" and Option[1] or Option
+	end
+})
+
+DandysWorldTab:CreateToggle({
+	Name = "Auto Collect Items",
+	CurrentValue = false,
+	Flag = "DwAutoCollectToggle",
+	Callback = function(Value)
+		DwAutoCollectEnabled = Value
+		if Value then
+			task.spawn(RunAutoCollectStep)
+			Rayfield:Notify({
+				Title = "Auto Collect Items",
+				Content = "Auto-collecting: " .. DwSelectedAutoItem,
+				Duration = 2.5
+			})
+		end
+	end
+})
+
+DandysWorldTab:CreateSection("Floor / Lab Items List (Click to Collect & Return)")
+
+local function ScanFloorItemsList()
+	local added = 0
+	for _, desc in ipairs(workspace:GetDescendants()) do
+		if IsDandyFloorItem(desc) and not DwFloorItemButtonsCreated[desc] then
+			DwFloorItemButtonsCreated[desc] = true
+			added += 1
+			local itemRef = desc
+			DandysWorldTab:CreateButton({
+				Name = "Collect: " .. itemRef.Name,
+				Callback = function()
+					if not itemRef or not itemRef.Parent then
+						Rayfield:Notify({
+							Title = "Floor Item",
+							Content = "That item was already collected or despawned.",
+							Duration = 2
+						})
+						return
+					end
+					CollectSpecificDwItem(itemRef)
+					Rayfield:Notify({
+						Title = "Collected Item",
+						Content = "Collected " .. itemRef.Name .. " and returned to your position.",
+						Duration = 2
+					})
+				end
+			})
+		end
+	end
+	return added
+end
+
+DandysWorldTab:CreateButton({
+	Name = "Scan Items On This Floor / Lab",
+	Callback = function()
+		local count = ScanFloorItemsList()
+		Rayfield:Notify({
+			Title = "Floor / Lab Item Scanner",
+			Content = "Added " .. tostring(count) .. " item button(s) from this Floor/Lab.",
+			Duration = 2.5
+		})
+	end
+})
+
+-- ==========================================
+-- REDUCES LAG SECTION
+-- ==========================================
+ReduceLagTab:CreateSection("Reduces Lag")
+
+local function IsTextureOrSurfaceInstance(inst)
+	return inst:IsA("Texture")
+		or inst:IsA("Decal")
+		or inst:IsA("SurfaceAppearance")
+		or inst:IsA("MaterialVariant")
+end
+
+local function StripAllTextures()
+	local removedCount = 0
+	for _, desc in ipairs(workspace:GetDescendants()) do
+		if IsTextureOrSurfaceInstance(desc) then
+			if desc.Parent then
+				table.insert(SavedTextureObjects, {
+					Kind = "Child",
+					Instance = desc,
+					Parent = desc.Parent
+				})
+				desc.Parent = nil
+				removedCount += 1
+			end
+		elseif desc:IsA("BasePart") and desc.Material ~= Enum.Material.SmoothPlastic then
+			table.insert(SavedTextureObjects, {
+				Kind = "Material",
+				Instance = desc,
+				Material = desc.Material
+			})
+			desc.Material = Enum.Material.SmoothPlastic
+			removedCount += 1
+		end
+	end
+	return removedCount
+end
+
+local function RestoreAllTextures()
+	for i = #SavedTextureObjects, 1, -1 do
+		local entry = SavedTextureObjects[i]
+		local inst = entry.Instance
+		if inst then
+			if entry.Kind == "Child" and entry.Parent and entry.Parent.Parent then
+				pcall(function()
+					inst.Parent = entry.Parent
+				end)
+			elseif entry.Kind == "Material" and inst.Parent then
+				pcall(function()
+					inst.Material = entry.Material
+				end)
+			end
+		end
+	end
+	table.clear(SavedTextureObjects)
+end
+
+ReduceLagTab:CreateButton({
+	Name = "Remove All Texture",
+	Callback = function()
+		local count = StripAllTextures()
+		Rayfield:Notify({
+			Title = "Reduces Lag",
+			Content = "Removed/smoothed " .. tostring(count) .. " textures & materials.",
+			Duration = 3
+		})
+	end
+})
+
+ReduceLagTab:CreateToggle({
+	Name = "Remove All Textures (On / Off)",
+	CurrentValue = false,
+	Flag = "RemoveTexturesToggle",
+	Callback = function(Value)
+		TextureToggleEnabled = Value
+		if Value then
+			StripAllTextures()
+		else
+			RestoreAllTextures()
+		end
+	end
+})
+
+local function RestorePovHiddenParts()
+	for part, data in pairs(HiddenPovParts) do
+		if part and part.Parent then
+			part.LocalTransparencyModifier = data.LocalTransparencyModifier
+		end
+	end
+	table.clear(HiddenPovParts)
+end
+
+local function UpdatePovCulling()
+	if not PovCullEnabled then
+		RestorePovHiddenParts()
+		return
+	end
+
+	local cam = workspace.CurrentCamera
+	if not cam then return end
+
+	local camPos = cam.CFrame.Position
+	local radius = 160
+	local boxCenter = camPos
+	local boxSize = Vector3.new(radius * 2, radius * 2, radius * 2)
+
+	local overlapParams = OverlapParams.new()
+	overlapParams.FilterType = Enum.RaycastFilterType.Exclude
+	if LocalPlayer.Character then
+		overlapParams.FilterDescendantsInstances = {LocalPlayer.Character}
+	end
+
+	local nearbyParts = workspace:GetPartBoundsInBox(CFrame.new(boxCenter), boxSize, overlapParams)
+	local visibleNow = {}
+
+	for _, part in ipairs(nearbyParts) do
+		if part:IsA("BasePart") and part.Anchored and part.Name ~= "Terrain" and not IsPartInCharacter(part) then
+			if IsPartInPov(part) then
+				visibleNow[part] = true
+				if HiddenPovParts[part] then
+					part.LocalTransparencyModifier = HiddenPovParts[part].LocalTransparencyModifier
+					HiddenPovParts[part] = nil
+				end
+			else
+				if not HiddenPovParts[part] then
+					HiddenPovParts[part] = {
+						LocalTransparencyModifier = part.LocalTransparencyModifier
+					}
+				end
+				part.LocalTransparencyModifier = 1
+			end
+		end
+	end
+
+	for part, data in pairs(HiddenPovParts) do
+		if not visibleNow[part] and part and part.Parent then
+			local dist = (part.Position - camPos).Magnitude
+			if dist > radius then
+				part.LocalTransparencyModifier = data.LocalTransparencyModifier
+				HiddenPovParts[part] = nil
+			end
+		end
+	end
+end
+
+ReduceLagTab:CreateToggle({
+	Name = "Remove Walls And Floors And Stuff if i cant see it in my pov",
+	CurrentValue = false,
+	Flag = "PovCullToggle",
+	Callback = function(Value)
+		PovCullEnabled = Value
+		if not Value then
+			RestorePovHiddenParts()
+		else
+			UpdatePovCulling()
+		end
+	end
+})
+
+-- ==========================================
+-- EXPLOITS SECTION ("💔Exploits By Gemeni💔")
+-- ==========================================
+ExploitsTab:CreateSection("💔Exploits By Gemeni💔")
+
+-- 1. Orbit Around Players (On/Off + Player Select + Speed 1-10K + X/Y/Z Radius 0-5K)
+ExploitsTab:CreateToggle({
+	Name = "Orbit Around Players",
+	CurrentValue = false,
+	Flag = "OrbitAroundPlayersToggle",
+	Callback = function(Value)
+		OrbitPlayerEnabled = Value
+		if Value then
+			if not SelectedOrbitPlayer then
+				local opts = GetPlayerNamesList()
+				if opts[1] ~= "None" then
+					SelectedOrbitPlayer = Players:FindFirstChild(opts[1])
+				end
+			end
+			if not SelectedOrbitPlayer then
+				Rayfield:Notify({
+					Title = "Orbit Around Players",
+					Content = "No target player selected or available in server.",
+					Duration = 2.5
+				})
+			else
+				Rayfield:Notify({
+					Title = "Orbit Around Players",
+					Content = "Orbiting " .. SelectedOrbitPlayer.Name .. ".",
+					Duration = 2.5
+				})
+			end
+		else
+			local char = LocalPlayer.Character
+			local hrp = char and char:FindFirstChild("HumanoidRootPart")
+			if hrp then
+				hrp.AssemblyLinearVelocity = Vector3.zero
+			end
+		end
+	end
+})
+
+local initialOrbitList = GetPlayerNamesList()
+if initialOrbitList[1] ~= "None" then
+	SelectedOrbitPlayer = Players:FindFirstChild(initialOrbitList[1])
+end
+
+OrbitPlayerDropdown = ExploitsTab:CreateDropdown({
+	Name = "Orbit Target Player",
+	Options = initialOrbitList,
+	CurrentOption = {initialOrbitList[1]},
+	MultipleOptions = false,
+	Flag = "OrbitTargetPlayerDropdown",
+	Callback = function(Option)
+		local chosenName = type(Option) == "table" and Option[1] or Option
+		SelectedOrbitPlayer = Players:FindFirstChild(chosenName)
+	end
+})
+
+local OrbitSpeedInput
+OrbitSpeedInput = ExploitsTab:CreateInput({
+	Name = "Orbit Speed (1 - 10000)",
+	PlaceholderText = "Enter speed (1 - 10000)...",
+	RemoveTextAfterFocusLost = false,
+	Callback = function(Text)
+		local num = tonumber(Text)
+		if num then
+			local clamped = math.clamp(num, 1, 10000)
+			OrbitPlayerSpeed = clamped
+			if clamped ~= num and OrbitSpeedInput and OrbitSpeedInput.Set then
+				OrbitSpeedInput:Set(tostring(clamped))
+			end
+			Rayfield:Notify({
+				Title = "Orbit Speed",
+				Content = "Orbit Speed set to " .. tostring(clamped) .. ".",
+				Duration = 2
+			})
+		else
+			Rayfield:Notify({
+				Title = "Orbit Speed",
+				Content = "Please enter a valid number (1 - 10000).",
+				Duration = 2
+			})
+		end
+	end
+})
+
+local OrbitRadiusXInput
+OrbitRadiusXInput = ExploitsTab:CreateInput({
+	Name = "Orbit Radius X (0 - 5000)",
+	PlaceholderText = "Enter X radius (max 5000)...",
+	RemoveTextAfterFocusLost = false,
+	Callback = function(Text)
+		local num = tonumber(Text)
+		if num then
+			local clamped = math.clamp(num, 0, 5000)
+			OrbitPlayerRadiusX = clamped
+			if clamped ~= num and OrbitRadiusXInput and OrbitRadiusXInput.Set then
+				OrbitRadiusXInput:Set(tostring(clamped))
+			end
+			Rayfield:Notify({
+				Title = "Orbit Radius X",
+				Content = "Orbit X Radius set to " .. tostring(clamped) .. ".",
+				Duration = 2
+			})
+		else
+			Rayfield:Notify({
+				Title = "Orbit Radius X",
+				Content = "Please enter a valid number (0 - 5000).",
+				Duration = 2
+			})
+		end
+	end
+})
+
+local OrbitRadiusYInput
+OrbitRadiusYInput = ExploitsTab:CreateInput({
+	Name = "Orbit Radius Y (0 - 5000)",
+	PlaceholderText = "Enter Y height/radius (max 5000)...",
+	RemoveTextAfterFocusLost = false,
+	Callback = function(Text)
+		local num = tonumber(Text)
+		if num then
+			local clamped = math.clamp(num, 0, 5000)
+			OrbitPlayerRadiusY = clamped
+			if clamped ~= num and OrbitRadiusYInput and OrbitRadiusYInput.Set then
+				OrbitRadiusYInput:Set(tostring(clamped))
+			end
+			Rayfield:Notify({
+				Title = "Orbit Radius Y",
+				Content = "Orbit Y Radius set to " .. tostring(clamped) .. ".",
+				Duration = 2
+			})
+		else
+			Rayfield:Notify({
+				Title = "Orbit Radius Y",
+				Content = "Please enter a valid number (0 - 5000).",
+				Duration = 2
+			})
+		end
+	end
+})
+
+local OrbitRadiusZInput
+OrbitRadiusZInput = ExploitsTab:CreateInput({
+	Name = "Orbit Radius Z (0 - 5000)",
+	PlaceholderText = "Enter Z radius (max 5000)...",
+	RemoveTextAfterFocusLost = false,
+	Callback = function(Text)
+		local num = tonumber(Text)
+		if num then
+			local clamped = math.clamp(num, 0, 5000)
+			OrbitPlayerRadiusZ = clamped
+			if clamped ~= num and OrbitRadiusZInput and OrbitRadiusZInput.Set then
+				OrbitRadiusZInput:Set(tostring(clamped))
+			end
+			Rayfield:Notify({
+				Title = "Orbit Radius Z",
+				Content = "Orbit Z Radius set to " .. tostring(clamped) .. ".",
+				Duration = 2
+			})
+		else
+			Rayfield:Notify({
+				Title = "Orbit Radius Z",
+				Content = "Please enter a valid number (0 - 5000).",
+				Duration = 2
+			})
+		end
+	end
+})
+
+-- 2. Touch Fling (On/Off + Power 1 - 10K)
+local function FlingTargetPlayer(targetPlr)
+	if not TouchFlingEnabled then return end
+	if not targetPlr or targetPlr == LocalPlayer then return end
+
+	local now = tick()
+	if TouchFlingCooldowns[targetPlr] and (now - TouchFlingCooldowns[targetPlr]) < 0.25 then
+		return
+	end
+	TouchFlingCooldowns[targetPlr] = now
+
+	local myChar = LocalPlayer.Character
+	local myHrp = myChar and myChar:FindFirstChild("HumanoidRootPart")
+	local targetChar = targetPlr.Character
+	local targetHrp = targetChar and targetChar:FindFirstChild("HumanoidRootPart")
+	if not myHrp or not targetHrp then return end
+
+	local pushDir = (targetHrp.Position - myHrp.Position)
+	if pushDir.Magnitude < 0.05 then
+		pushDir = myHrp.CFrame.LookVector
+	else
+		pushDir = pushDir.Unit
+	end
+
+	local power = math.clamp(TouchFlingPower, 1, 10000)
+	local launchVel = (pushDir + Vector3.new(0, 0.65, 0)).Unit * power
+
+	local savedVel = myHrp.AssemblyLinearVelocity
+	myHrp.AssemblyLinearVelocity = launchVel
+	myHrp.AssemblyAngularVelocity = Vector3.new(power * 0.5, power * 0.5, power * 0.5)
+
+	for _, part in ipairs(targetChar:GetDescendants()) do
+		if part:IsA("BasePart") and not part.Anchored then
+			part.AssemblyLinearVelocity = launchVel
+		end
+	end
+
+	task.delay(0.06, function()
+		if myHrp and myHrp.Parent then
+			myHrp.AssemblyLinearVelocity = savedVel
+			myHrp.AssemblyAngularVelocity = Vector3.zero
+		end
+	end)
+end
+
+local function HookTouchFlingCharacter(char)
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") then
+			part.Touched:Connect(function(hit)
+				if not TouchFlingEnabled or not hit or not hit.Parent then return end
+				local hitPlr = Players:GetPlayerFromCharacter(hit.Parent) or Players:GetPlayerFromCharacter(hit.Parent.Parent)
+				if hitPlr and hitPlr ~= LocalPlayer then
+					FlingTargetPlayer(hitPlr)
+				end
+			end)
+		end
+	end
+
+	char.DescendantAdded:Connect(function(desc)
+		if desc:IsA("BasePart") then
+			desc.Touched:Connect(function(hit)
+				if not TouchFlingEnabled or not hit or not hit.Parent then return end
+				local hitPlr = Players:GetPlayerFromCharacter(hit.Parent) or Players:GetPlayerFromCharacter(hit.Parent.Parent)
+				if hitPlr and hitPlr ~= LocalPlayer then
+					FlingTargetPlayer(hitPlr)
+				end
+			end)
+		end
+	end)
+end
+
+if LocalPlayer.Character then
+	HookTouchFlingCharacter(LocalPlayer.Character)
+end
+LocalPlayer.CharacterAdded:Connect(HookTouchFlingCharacter)
+
+ExploitsTab:CreateToggle({
+	Name = "Touch Fling",
+	CurrentValue = false,
+	Flag = "TouchFlingToggle",
+	Callback = function(Value)
+		TouchFlingEnabled = Value
+		Rayfield:Notify({
+			Title = "Touch Fling",
+			Content = Value and ("Touch Fling ON (Power: " .. tostring(TouchFlingPower) .. ").") or "Touch Fling OFF.",
+			Duration = 2.5
+		})
+	end
+})
+
+local TouchFlingPowerInput
+TouchFlingPowerInput = ExploitsTab:CreateInput({
+	Name = "Touch Fling Power (1 - 10000)",
+	PlaceholderText = "Enter fling power (1 - 10000)...",
+	RemoveTextAfterFocusLost = false,
+	Callback = function(Text)
+		local num = tonumber(Text)
+		if num then
+			local clamped = math.clamp(num, 1, 10000)
+			TouchFlingPower = clamped
+			if clamped ~= num and TouchFlingPowerInput and TouchFlingPowerInput.Set then
+				TouchFlingPowerInput:Set(tostring(clamped))
+			end
+			Rayfield:Notify({
+				Title = "Touch Fling Power",
+				Content = "Touch Fling Power set to " .. tostring(clamped) .. ".",
+				Duration = 2
+			})
+		else
+			Rayfield:Notify({
+				Title = "Touch Fling Power",
+				Content = "Please enter a valid number (1 - 10000).",
+				Duration = 2
+			})
+		end
+	end
+})
+
+-- 3. Invisible (Body Is in Underground) + X/Y/Z (1 - 1000)
+local function SetUndergroundInvisibility(enabled)
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not char or not hum or not hrp then return end
+
+	if enabled then
+		local ox = math.clamp(UndergroundOffsetX, 1, 1000)
+		local oy = math.clamp(UndergroundOffsetY, 1, 1000)
+		local oz = math.clamp(UndergroundOffsetZ, 1, 1000)
+		hum.CameraOffset = Vector3.new(-ox, oy, -oz)
+	else
+		hum.CameraOffset = Vector3.zero
+		local rootJoint = hrp:FindFirstChild("RootJoint") or (char:FindFirstChild("LowerTorso") and char.LowerTorso:FindFirstChild("Root"))
+		if rootJoint and rootJoint:IsA("Motor6D") then
+			rootJoint.C0 = CFrame.new(rootJoint.C0.Position * 0) * (rootJoint.C0 - rootJoint.C0.Position)
+		end
+	end
+end
+
+ExploitsTab:CreateToggle({
+	Name = "Invisble (Body Is in Underground)",
+	CurrentValue = false,
+	Flag = "InvisibleUndergroundToggle",
+	Callback = function(Value)
+		InvisibleUndergroundEnabled = Value
+		SetUndergroundInvisibility(Value)
+		Rayfield:Notify({
+			Title = "Invisible (Underground)",
+			Content = Value and "Body shifted underground." or "Body restored above ground.",
+			Duration = 2.5
+		})
+	end
+})
+
+local UndergroundXInput
+UndergroundXInput = ExploitsTab:CreateInput({
+	Name = "Underground Body X (1 - 1000)",
+	PlaceholderText = "Enter X offset (1 - 1000)...",
+	RemoveTextAfterFocusLost = false,
+	Callback = function(Text)
+		local num = tonumber(Text)
+		if num then
+			local clamped = math.clamp(num, 1, 1000)
+			UndergroundOffsetX = clamped
+			if clamped ~= num and UndergroundXInput and UndergroundXInput.Set then
+				UndergroundXInput:Set(tostring(clamped))
+			end
+			if InvisibleUndergroundEnabled then SetUndergroundInvisibility(true) end
+		end
+	end
+})
+
+local UndergroundYInput
+UndergroundYInput = ExploitsTab:CreateInput({
+	Name = "Underground Body Y Depth (1 - 1000)",
+	PlaceholderText = "Enter Y depth (1 - 1000)...",
+	RemoveTextAfterFocusLost = false,
+	Callback = function(Text)
+		local num = tonumber(Text)
+		if num then
+			local clamped = math.clamp(num, 1, 1000)
+			UndergroundOffsetY = clamped
+			if clamped ~= num and UndergroundYInput and UndergroundYInput.Set then
+				UndergroundYInput:Set(tostring(clamped))
+			end
+			if InvisibleUndergroundEnabled then SetUndergroundInvisibility(true) end
+		end
+	end
+})
+
+local UndergroundZInput
+UndergroundZInput = ExploitsTab:CreateInput({
+	Name = "Underground Body Z (1 - 1000)",
+	PlaceholderText = "Enter Z offset (1 - 1000)...",
+	RemoveTextAfterFocusLost = false,
+	Callback = function(Text)
+		local num = tonumber(Text)
+		if num then
+			local clamped = math.clamp(num, 1, 1000)
+			UndergroundOffsetZ = clamped
+			if clamped ~= num and UndergroundZInput and UndergroundZInput.Set then
+				UndergroundZInput:Set(tostring(clamped))
+			end
+			if InvisibleUndergroundEnabled then SetUndergroundInvisibility(true) end
+		end
+	end
+})
+
+-- 4. Noclip Button (Turn On And Off)
+local function RestoreNoclip()
+	for part, wasCollidable in pairs(NoclipOriginalCollide) do
+		if part and part.Parent then
+			part.CanCollide = wasCollidable
+		end
+	end
+	table.clear(NoclipOriginalCollide)
+end
+
+ExploitsTab:CreateToggle({
+	Name = "Noclip",
+	CurrentValue = false,
+	Flag = "NoclipToggle",
+	Callback = function(Value)
+		NoclipEnabled = Value
+		if not Value then
+			RestoreNoclip()
+		end
+		Rayfield:Notify({
+			Title = "Noclip",
+			Content = Value and "Noclip ON." or "Noclip OFF.",
+			Duration = 2
+		})
+	end
+})
+
+-- Walk Speed Helper & Controls (1 - 10,000 limit + On/Off)
+local function ApplyWalkSpeed()
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum then return end
+
+	if WalkSpeedEnabled then
+		hum.WalkSpeed = math.clamp(WalkSpeedValue, 1, 10000)
+	else
+		hum.WalkSpeed = DefaultWalkSpeed
+	end
+end
+
+ExploitsTab:CreateToggle({
+	Name = "Walk Speed (On / Off)",
+	CurrentValue = false,
+	Flag = "WalkSpeedToggle",
+	Callback = function(Value)
+		WalkSpeedEnabled = Value
+		local char = LocalPlayer.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if Value and hum then
+			DefaultWalkSpeed = hum.WalkSpeed
+		end
+		ApplyWalkSpeed()
+	end
+})
+
+local WalkSpeedInput
+WalkSpeedInput = ExploitsTab:CreateInput({
+	Name = "Walk Speed (1 - 10000)",
+	PlaceholderText = "Enter speed (1 - 10000)...",
+	RemoveTextAfterFocusLost = false,
+	Callback = function(Text)
+		local num = tonumber(Text)
+		if num then
+			local clamped = math.clamp(num, 1, 10000)
+			WalkSpeedValue = clamped
+			if clamped ~= num and WalkSpeedInput and WalkSpeedInput.Set then
+				WalkSpeedInput:Set(tostring(clamped))
+			end
+			if WalkSpeedEnabled then
+				ApplyWalkSpeed()
+			end
+			Rayfield:Notify({
+				Title = "Walk Speed",
+				Content = "Walk Speed set to " .. tostring(clamped) .. (WalkSpeedEnabled and " (Active)." or " (Turn toggle ON to apply)."),
+				Duration = 2
+			})
+		else
+			Rayfield:Notify({
+				Title = "Walk Speed",
+				Content = "Please enter a valid number between 1 and 10000.",
+				Duration = 2
+			})
+		end
+	end
+})
+
+-- Jump Power Helper & Controls (1 - 10,000 limit + On/Off)
+local function ApplyJumpPower()
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum then return end
+
+	if JumpPowerEnabled then
+		hum.UseJumpPower = true
+		hum.JumpPower = math.clamp(JumpPowerValue, 1, 10000)
+	else
+		hum.JumpPower = DefaultJumpPower
+	end
+end
+
+ExploitsTab:CreateToggle({
+	Name = "Jump Power (On / Off)",
+	CurrentValue = false,
+	Flag = "JumpPowerToggle",
+	Callback = function(Value)
+		JumpPowerEnabled = Value
+		local char = LocalPlayer.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if Value and hum then
+			DefaultJumpPower = hum.JumpPower
+		end
+		ApplyJumpPower()
+	end
+})
+
+local JumpPowerInput
+JumpPowerInput = ExploitsTab:CreateInput({
+	Name = "Jump Power (1 - 10000)",
+	PlaceholderText = "Enter jump power (1 - 10000)...",
+	RemoveTextAfterFocusLost = false,
+	Callback = function(Text)
+		local num = tonumber(Text)
+		if num then
+			local clamped = math.clamp(num, 1, 10000)
+			JumpPowerValue = clamped
+			if clamped ~= num and JumpPowerInput and JumpPowerInput.Set then
+				JumpPowerInput:Set(tostring(clamped))
+			end
+			if JumpPowerEnabled then
+				ApplyJumpPower()
+			end
+			Rayfield:Notify({
+				Title = "Jump Power",
+				Content = "Jump Power set to " .. tostring(clamped) .. (JumpPowerEnabled and " (Active)." or " (Turn toggle ON to apply)."),
+				Duration = 2
+			})
+		else
+			Rayfield:Notify({
+				Title = "Jump Power",
+				Content = "Please enter a valid number between 1 and 10000.",
+				Duration = 2
+			})
+		end
+	end
+})
+
+-- Instant Interact Helper & Toggle (On / Off)
+local function SetInstantInteract(enabled)
+	InstantInteractEnabled = enabled
+	if enabled then
+		for _, desc in ipairs(workspace:GetDescendants()) do
+			if desc:IsA("ProximityPrompt") then
+				if SavedPromptDurations[desc] == nil then
+					SavedPromptDurations[desc] = desc.HoldDuration
+				end
+				desc.HoldDuration = 0
+			end
+		end
+	else
+		for prompt, origDuration in pairs(SavedPromptDurations) do
+			if prompt and prompt.Parent then
+				prompt.HoldDuration = origDuration
+			end
+		end
+		table.clear(SavedPromptDurations)
+	end
+end
+
+workspace.DescendantAdded:Connect(function(desc)
+	if InstantInteractEnabled and desc:IsA("ProximityPrompt") then
+		if SavedPromptDurations[desc] == nil then
+			SavedPromptDurations[desc] = desc.HoldDuration
+		end
+		desc.HoldDuration = 0
+	end
+end)
+
+ProximityPromptService.PromptButtonHoldBegan:Connect(function(prompt)
+	if InstantInteractEnabled and prompt then
+		if SavedPromptDurations[prompt] == nil then
+			SavedPromptDurations[prompt] = prompt.HoldDuration
+		end
+		prompt.HoldDuration = 0
+		pcall(function()
+			fireproximityprompt(prompt)
+		end)
+	end
+end)
+
+ExploitsTab:CreateToggle({
+	Name = "Instant Interact (On / Off)",
+	CurrentValue = false,
+	Flag = "InstantInteractToggle",
+	Callback = function(Value)
+		SetInstantInteract(Value)
+		Rayfield:Notify({
+			Title = "Instant Interact",
+			Content = Value and "Instant Interact enabled (Hold E prompts trigger instantly)." or "Instant Interact disabled (Hold durations restored).",
+			Duration = 2.5
+		})
+	end
+})
+
+-- Teleporting Tool Button
+ExploitsTab:CreateButton({
+	Name = "Teleporting Tool",
+	Callback = function()
+		local backpack = LocalPlayer:FindFirstChildOfClass("Backpack") or LocalPlayer:WaitForChild("Backpack")
+		if backpack:FindFirstChild("Teleporting Tool") then
+			Rayfield:Notify({
+				Title = "Teleporting Tool",
+				Content = "You already have Teleporting Tool in your Backpack.",
+				Duration = 2.5
+			})
+			return
+		end
+
+		local tool = Instance.new("Tool")
+		tool.Name = "Teleporting Tool"
+		tool.RequiresHandle = false
+		tool.CanBeDropped = true
+
+		tool.Activated:Connect(function()
+			local mouse = LocalPlayer:GetMouse()
+			local char = LocalPlayer.Character
+			local hrp = char and char:FindFirstChild("HumanoidRootPart")
+			if mouse and hrp and mouse.Hit then
+				local targetPos = mouse.Hit.Position + Vector3.new(0, 3, 0)
+				hrp.CFrame = CFrame.new(targetPos, targetPos + Camera.CFrame.LookVector)
+			end
+		end)
+
+		tool.Parent = backpack
+		Rayfield:Notify({
+			Title = "Teleporting Tool",
+			Content = "Added Teleporting Tool to your Backpack.",
+			Duration = 2.5
+		})
+	end
+})
+
+-- Full Bright Toggle
+local function SetFullBright(enabled)
+	if enabled then
+		if not OriginalLightingProps then
+			OriginalLightingProps = {
+				Brightness = Lighting.Brightness,
+				ClockTime = Lighting.ClockTime,
+				FogEnd = Lighting.FogEnd,
+				GlobalShadows = Lighting.GlobalShadows,
+				Ambient = Lighting.Ambient,
+				OutdoorAmbient = Lighting.OutdoorAmbient
+			}
+		end
+		Lighting.Brightness = 3
+		Lighting.ClockTime = 14
+		Lighting.FogEnd = 100000
+		Lighting.GlobalShadows = false
+		Lighting.Ambient = Color3.fromRGB(255, 255, 255)
+		Lighting.OutdoorAmbient = Color3.fromRGB(255, 255, 255)
+	else
+		if OriginalLightingProps then
+			Lighting.Brightness = OriginalLightingProps.Brightness
+			Lighting.ClockTime = OriginalLightingProps.ClockTime
+			Lighting.FogEnd = OriginalLightingProps.FogEnd
+			Lighting.GlobalShadows = OriginalLightingProps.GlobalShadows
+			Lighting.Ambient = OriginalLightingProps.Ambient
+			Lighting.OutdoorAmbient = OriginalLightingProps.OutdoorAmbient
+		end
+	end
+end
+
+ExploitsTab:CreateToggle({
+	Name = "Full Bright",
+	CurrentValue = false,
+	Flag = "FullBrightToggle",
+	Callback = function(Value)
+		FullBrightEnabled = Value
+		SetFullBright(Value)
+	end
+})
+
+-- Aimbot Toggle
+ExploitsTab:CreateToggle({
+	Name = "Aimbot",
+	CurrentValue = false,
+	Flag = "AimbotToggle",
+	Callback = function(Value)
+		AimbotEnabled = Value
+	end
+})
+
+local function GetClosestAimbotTarget()
+	local cam = workspace.CurrentCamera
+	if not cam then return nil end
+
+	local viewportCenter = Vector2.new(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5)
+	local closestPart = nil
+	local shortestDist = math.huge
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer and plr.Character then
+			local hum = plr.Character:FindFirstChildOfClass("Humanoid")
+			local targetPart = plr.Character:FindFirstChild("Head") or plr.Character:FindFirstChild("HumanoidRootPart")
+			if hum and hum.Health > 0 and targetPart then
+				local screenPos, onScreen = cam:WorldToViewportPoint(targetPart.Position)
+				if onScreen and screenPos.Z > 0 then
+					local dist2D = (Vector2.new(screenPos.X, screenPos.Y) - viewportCenter).Magnitude
+					if dist2D < shortestDist then
+						shortestDist = dist2D
+						closestPart = targetPart
+					end
+				end
+			end
+		end
+	end
+
+	return closestPart
+end
+
+-- Double Jump / Triple Jump & More + Infinite Jump
+ExploitsTab:CreateToggle({
+	Name = "Double Jump / Triple Jump & More",
+	CurrentValue = false,
+	Flag = "MultiJumpToggle",
+	Callback = function(Value)
+		MultiJumpEnabled = Value
+		JumpsUsed = 0
+	end
+})
+
+ExploitsTab:CreateSlider({
+	Name = "Extra Air Jumps (2 = Triple Jump)",
+	Range = {1, 10},
+	Increment = 1,
+	Suffix = "Jumps",
+	CurrentValue = 2,
+	Flag = "ExtraJumpsSlider",
+	Callback = function(Value)
+		MaxExtraJumps = Value
+	end
+})
+
+ExploitsTab:CreateToggle({
+	Name = "Infinite Jump",
+	CurrentValue = false,
+	Flag = "InfJumpToggle",
+	Callback = function(Value)
+		InfJumpEnabled = Value
+	end
+})
+
+local function HookCharacterJumps(char)
+	local hum = char:WaitForChild("Humanoid", 5)
+	if not hum then return end
+
+	DefaultWalkSpeed = hum.WalkSpeed
+	DefaultJumpPower = hum.JumpPower
+	if WalkSpeedEnabled then ApplyWalkSpeed() end
+	if JumpPowerEnabled then ApplyJumpPower() end
+	if InvisibleUndergroundEnabled then SetUndergroundInvisibility(true) end
+
+	JumpsUsed = 0
+	hum.StateChanged:Connect(function(_, newState)
+		if newState == Enum.HumanoidStateType.Landed or newState == Enum.HumanoidStateType.Seated then
+			JumpsUsed = 0
+		end
+	end)
+end
+
+if LocalPlayer.Character then
+	HookCharacterJumps(LocalPlayer.Character)
+end
+LocalPlayer.CharacterAdded:Connect(HookCharacterJumps)
+
+UserInputService.JumpRequest:Connect(function()
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hum or not hrp then return end
+
+	if InfJumpEnabled then
+		hum:ChangeState(Enum.HumanoidStateType.Jumping)
+		local jumpVel = (JumpPowerEnabled and math.clamp(JumpPowerValue, 1, 10000)) or (hum.JumpPower > 0 and hum.JumpPower or 50)
+		hrp.AssemblyLinearVelocity = Vector3.new(hrp.AssemblyLinearVelocity.X, jumpVel, hrp.AssemblyLinearVelocity.Z)
+		return
+	end
+
+	if MultiJumpEnabled then
+		local state = hum:GetState()
+		local inAir = (state == Enum.HumanoidStateType.Freefall or state == Enum.HumanoidStateType.Jumping)
+		if inAir and JumpsUsed < MaxExtraJumps then
+			JumpsUsed += 1
+			hum:ChangeState(Enum.HumanoidStateType.Jumping)
+			local jumpVel = (JumpPowerEnabled and math.clamp(JumpPowerValue, 1, 10000)) or (hum.UseJumpPower and hum.JumpPower or 50)
+			hrp.AssemblyLinearVelocity = Vector3.new(hrp.AssemblyLinearVelocity.X, jumpVel, hrp.AssemblyLinearVelocity.Z)
+		end
+	end
+end)
+
+-- ==========================================
+-- ORBIT GUI SCRIPT (Speed, Radius, Shapes, 🪐 Minimize)
+-- ==========================================
+local function LoadOrbitGui()
+	if OrbitGuiLoaded then return end
+	OrbitGuiLoaded = true
+
+	local orbitSpeed = 25
+	local orbitRadius = 15
+	local shapes = {"Circle", "Box", "Square/Shield", "Ring", "Triangle", "Animated 4D Cube"}
+	local shapeIndex = 1
+	local isMinimized = false
+	local orbitAngle = 0
+	local hypercubeAngle = 0
+
+	local orbitGui = Instance.new("ScreenGui")
+	orbitGui.Name = "GeminiOrbitGUI"
+	orbitGui.ResetOnSpawn = false
+	orbitGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+	local expandedSize = UDim2.new(0, 270, 0, 245)
+	local minimizedSize = UDim2.new(0, 44, 0, 44)
+
+	local frame = Instance.new("Frame")
+	frame.Name = "OrbitMainFrame"
+	frame.Size = expandedSize
+	frame.Position = UDim2.new(0.5, -135, 0.35, -120)
+	frame.BackgroundColor3 = Color3.fromRGB(22, 24, 30)
+	frame.BorderSizePixel = 0
+	frame.ClipsDescendants = true
+	frame.Parent = orbitGui
+
+	local frameCorner = Instance.new("UICorner")
+	frameCorner.CornerRadius = UDim.new(0, 14)
+	frameCorner.Parent = frame
+
+	local frameStroke = Instance.new("UIStroke")
+	frameStroke.Color = Color3.fromRGB(110, 160, 255)
+	frameStroke.Thickness = 1.5
+	frameStroke.Transparency = 0.35
+	frameStroke.Parent = frame
+
+	local header = Instance.new("Frame")
+	header.Name = "Header"
+	header.Size = UDim2.new(1, 0, 0, 44)
+	header.BackgroundColor3 = Color3.fromRGB(30, 33, 42)
+	header.BorderSizePixel = 0
+	header.Parent = frame
+
+	local headerCorner = Instance.new("UICorner")
+	headerCorner.CornerRadius = UDim.new(0, 14)
+	headerCorner.Parent = header
+
+	local titleLabel = Instance.new("TextLabel")
+	titleLabel.Size = UDim2.new(1, -52, 1, 0)
+	titleLabel.Position = UDim2.new(0, 12, 0, 0)
+	titleLabel.BackgroundTransparency = 1
+	titleLabel.Text = "ORBIT CONTROLLER"
+	titleLabel.TextColor3 = Color3.fromRGB(240, 245, 255)
+	titleLabel.Font = Enum.Font.GothamBold
+	titleLabel.TextSize = 13
+	titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+	titleLabel.Parent = header
+
+	local planetBtn = Instance.new("TextButton")
+	planetBtn.Name = "PlanetToggle"
+	planetBtn.Size = UDim2.new(0, 34, 0, 34)
+	planetBtn.Position = UDim2.new(1, -39, 0, 5)
+	planetBtn.BackgroundColor3 = Color3.fromRGB(40, 45, 58)
+	planetBtn.Text = "🪐"
+	planetBtn.TextSize = 18
+	planetBtn.Font = Enum.Font.GothamBold
+	planetBtn.ZIndex = 6
+	planetBtn.Parent = frame
+
+	local planetCorner = Instance.new("UICorner")
+	planetCorner.CornerRadius = UDim.new(1, 0)
+	planetCorner.Parent = planetBtn
+
+	local body = Instance.new("Frame")
+	body.Name = "Body"
+	body.Size = UDim2.new(1, 0, 1, -44)
+	body.Position = UDim2.new(0, 0, 0, 44)
+	body.BackgroundTransparency = 1
+	body.Parent = frame
+
+	local speedLabel = Instance.new("TextLabel")
+	speedLabel.Size = UDim2.new(1, -20, 0, 16)
+	speedLabel.Position = UDim2.new(0, 10, 0, 6)
+	speedLabel.BackgroundTransparency = 1
+	speedLabel.Text = "Set Speed (1 number per stud)"
+	speedLabel.TextColor3 = Color3.fromRGB(185, 195, 215)
+	speedLabel.Font = Enum.Font.GothamSemibold
+	speedLabel.TextSize = 11
+	speedLabel.TextXAlignment = Enum.TextXAlignment.Left
+	speedLabel.Parent = body
+
+	local speedBox = Instance.new("TextBox")
+	speedBox.Size = UDim2.new(0.52, -12, 0, 30)
+	speedBox.Position = UDim2.new(0, 10, 0, 24)
+	speedBox.BackgroundColor3 = Color3.fromRGB(34, 38, 48)
+	speedBox.Text = tostring(orbitSpeed)
+	speedBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+	speedBox.Font = Enum.Font.GothamBold
+	speedBox.TextSize = 13
+	speedBox.ClearTextOnFocus = false
+	speedBox.Parent = body
+	Instance.new("UICorner", speedBox).CornerRadius = UDim.new(0, 7)
+
+	local speedMinus = Instance.new("TextButton")
+	speedMinus.Size = UDim2.new(0.24, -4, 0, 30)
+	speedMinus.Position = UDim2.new(0.52, 0, 0, 24)
+	speedMinus.BackgroundColor3 = Color3.fromRGB(170, 55, 65)
+	speedMinus.Text = "-10"
+	speedMinus.TextColor3 = Color3.fromRGB(255, 255, 255)
+	speedMinus.Font = Enum.Font.GothamBold
+	speedMinus.TextSize = 12
+	speedMinus.Parent = body
+	Instance.new("UICorner", speedMinus).CornerRadius = UDim.new(0, 7)
+
+	local speedPlus = Instance.new("TextButton")
+	speedPlus.Size = UDim2.new(0.24, -8, 0, 30)
+	speedPlus.Position = UDim2.new(0.76, 0, 0, 24)
+	speedPlus.BackgroundColor3 = Color3.fromRGB(45, 145, 85)
+	speedPlus.Text = "+10"
+	speedPlus.TextColor3 = Color3.fromRGB(255, 255, 255)
+	speedPlus.Font = Enum.Font.GothamBold
+	speedPlus.TextSize = 12
+	speedPlus.Parent = body
+	Instance.new("UICorner", speedPlus).CornerRadius = UDim.new(0, 7)
+
+	local radiusLabel = Instance.new("TextLabel")
+	radiusLabel.Size = UDim2.new(1, -20, 0, 16)
+	radiusLabel.Position = UDim2.new(0, 10, 0, 62)
+	radiusLabel.BackgroundTransparency = 1
+	radiusLabel.Text = "Set Radius (Studs)"
+	radiusLabel.TextColor3 = Color3.fromRGB(185, 195, 215)
+	radiusLabel.Font = Enum.Font.GothamSemibold
+	radiusLabel.TextSize = 11
+	radiusLabel.TextXAlignment = Enum.TextXAlignment.Left
+	radiusLabel.Parent = body
+
+	local radiusBox = Instance.new("TextBox")
+	radiusBox.Size = UDim2.new(0.52, -12, 0, 30)
+	radiusBox.Position = UDim2.new(0, 10, 0, 80)
+	radiusBox.BackgroundColor3 = Color3.fromRGB(34, 38, 48)
+	radiusBox.Text = tostring(orbitRadius)
+	radiusBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+	radiusBox.Font = Enum.Font.GothamBold
+	radiusBox.TextSize = 13
+	radiusBox.ClearTextOnFocus = false
+	radiusBox.Parent = body
+	Instance.new("UICorner", radiusBox).CornerRadius = UDim.new(0, 7)
+
+	local radiusMinus = Instance.new("TextButton")
+	radiusMinus.Size = UDim2.new(0.24, -4, 0, 30)
+	radiusMinus.Position = UDim2.new(0.52, 0, 0, 80)
+	radiusMinus.BackgroundColor3 = Color3.fromRGB(170, 55, 65)
+	radiusMinus.Text = "-10"
+	radiusMinus.TextColor3 = Color3.fromRGB(255, 255, 255)
+	radiusMinus.Font = Enum.Font.GothamBold
+	radiusMinus.TextSize = 12
+	radiusMinus.Parent = body
+	Instance.new("UICorner", radiusMinus).CornerRadius = UDim.new(0, 7)
+
+	local radiusPlus = Instance.new("TextButton")
+	radiusPlus.Size = UDim2.new(0.24, -8, 0, 30)
+	radiusPlus.Position = UDim2.new(0.76, 0, 0, 80)
+	radiusPlus.BackgroundColor3 = Color3.fromRGB(45, 145, 85)
+	radiusPlus.Text = "+10"
+	radiusPlus.TextColor3 = Color3.fromRGB(255, 255, 255)
+	radiusPlus.Font = Enum.Font.GothamBold
+	radiusPlus.TextSize = 12
+	radiusPlus.Parent = body
+	Instance.new("UICorner", radiusPlus).CornerRadius = UDim.new(0, 7)
+
+	local shapeBtn = Instance.new("TextButton")
+	shapeBtn.Size = UDim2.new(1, -20, 0, 42)
+	shapeBtn.Position = UDim2.new(0, 10, 0, 124)
+	shapeBtn.BackgroundColor3 = Color3.fromRGB(55, 95, 215)
+	shapeBtn.Text = "Shape: " .. shapes[shapeIndex]
+	shapeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	shapeBtn.Font = Enum.Font.GothamBold
+	shapeBtn.TextSize = 13
+	shapeBtn.Parent = body
+	Instance.new("UICorner", shapeBtn).CornerRadius = UDim.new(0, 😎
+
+	local function syncSpeed(val)
+		orbitSpeed = math.max(0, val)
+		speedBox.Text = tostring(orbitSpeed)
+	end
+
+	local function syncRadius(val)
+		orbitRadius = math.max(1, val)
+		radiusBox.Text = tostring(orbitRadius)
+	end
+
+	speedBox.FocusLost:Connect(function()
+		local n = tonumber(speedBox.Text)
+		if n then syncSpeed(n) else speedBox.Text = tostring(orbitSpeed) end
+	end)
+	speedPlus.MouseButton1Click:Connect(function() syncSpeed(orbitSpeed + 10) end)
+	speedMinus.MouseButton1Click:Connect(function() syncSpeed(orbitSpeed - 10) end)
+
+	radiusBox.FocusLost:Connect(function()
+		local n = tonumber(radiusBox.Text)
+		if n then syncRadius(n) else radiusBox.Text = tostring(orbitRadius) end
+	end)
+	radiusPlus.MouseButton1Click:Connect(function() syncRadius(orbitRadius + 10) end)
+	radiusMinus.MouseButton1Click:Connect(function() syncRadius(orbitRadius - 10) end)
+
+	shapeBtn.MouseButton1Click:Connect(function()
+		shapeIndex = (shapeIndex % #shapes) + 1
+		shapeBtn.Text = "Shape: " .. shapes[shapeIndex]
+	end)
+
+	local dragging, dragInput, dragStart, startPos
+	local function updateDrag(input)
+		local delta = input.Position - dragStart
+		frame.Position = UDim2.new(
+			startPos.X.Scale, startPos.X.Offset + delta.X,
+			startPos.Y.Scale, startPos.Y.Offset + delta.Y
+		)
+	end
+
+	for _, target in ipairs({header, planetBtn}) do
+		target.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = true
+				dragStart = input.Position
+				startPos = frame.Position
+				input.Changed:Connect(function()
+					if input.UserInputState == Enum.UserInputState.End then
+						dragging = false
+					end
+				end)
+			end
+		end)
+		target.InputChanged:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+				dragInput = input
+			end
+		end)
+	end
+
+	UserInputService.InputChanged:Connect(function(input)
+		if input == dragInput and dragging then
+			updateDrag(input)
+		end
+	end)
+
+	planetBtn.MouseButton1Click:Connect(function()
+		isMinimized = not isMinimized
+		local tweenInfo = TweenInfo.new(0.35, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+		if isMinimized then
+			local newPos = UDim2.new(
+				frame.Position.X.Scale, frame.Position.X.Offset + (270 - 44),
+				frame.Position.Y.Scale, frame.Position.Y.Offset
+			)
+			body.Visible = false
+			titleLabel.Visible = false
+			TweenService:Create(frame, tweenInfo, {Size = minimizedSize, Position = newPos}):Play()
+			TweenService:Create(frameCorner, tweenInfo, {CornerRadius = UDim.new(1, 0)}):Play()
+			TweenService:Create(headerCorner, tweenInfo, {CornerRadius = UDim.new(1, 0)}):Play()
+		else
+			local newPos = UDim2.new(
+				frame.Position.X.Scale, frame.Position.X.Offset - (270 - 44),
+				frame.Position.Y.Scale, frame.Position.Y.Offset
+			)
+			TweenService:Create(frame, tweenInfo, {Size = expandedSize, Position = newPos}):Play()
+			TweenService:Create(frameCorner, tweenInfo, {CornerRadius = UDim.new(0, 14)}):Play()
+			TweenService:Create(headerCorner, tweenInfo, {CornerRadius = UDim.new(0, 14)}):Play()
+			task.delay(0.15, function()
+				if not isMinimized then
+					body.Visible = true
+					titleLabel.Visible = true
+				end
+			end)
+		end
+	end)
+
+	local function ComputeShapeOffset(idx, total, r, theta, wAngle)
+		local t = (idx - 1) / math.max(total, 1)
+		local shapeName = shapes[shapeIndex]
+
+		if shapeName == "Circle" then
+			local a = theta + t * math.pi * 2
+			return Vector3.new(math.cos(a) * r, 0, math.sin(a) * r)
+		elseif shapeName == "Ring" then
+			local a = theta + t * math.pi * 2
+			local yWave = math.sin(a * 2 + theta) * (r * 0.25)
+			return Vector3.new(math.cos(a) * r, yWave, math.sin(a) * r)
+		elseif shapeName == "Box" then
+			local sx = ((idx % 2 == 0) and 1 or -1) * (r * 0.65)
+			local sy = (((math.floor(idx / 2)) % 2 == 0) and 1 or -1) * (r * 0.65)
+			local sz = (((math.floor(idx / 4)) % 2 == 0) and 1 or -1) * (r * 0.65)
+			return CFrame.Angles(theta * 0.5, theta, 0) * Vector3.new(sx, sy, sz)
+		elseif shapeName == "Square/Shield" then
+			local cols = math.max(2, math.ceil(math.sqrt(total)))
+			local row = math.floor((idx - 1) / cols)
+			local col = (idx - 1) % cols
+			local normCol = (cols > 1) and ((col / (cols - 1)) * 2 - 1) or 0
+			local normRow = (cols > 1) and ((row / (cols - 1)) * 2 - 1) or 0
+			local localPos = Vector3.new(normCol * r * 0.75, normRow * r * 0.75 + 2, -r * 0.7)
+			return CFrame.Angles(0, theta * 0.35, 0) * localPos
+		elseif shapeName == "Triangle" then
+			local side = (idx - 1) % 3
+			local frac = ((idx - 1) / math.max(total, 1))
+			local a1 = theta + side * (math.pi * 2 / 3)
+			local a2 = a1 + (math.pi * 2 / 3)
+			local p1 = Vector3.new(math.cos(a1) * r, 0, math.sin(a1) * r)
+			local p2 = Vector3.new(math.cos(a2) * r, 0, math.sin(a2) * r)
+			return p1:Lerp(p2, (frac * 3) % 1)
+		elseif shapeName == "Animated 4D Cube" then
+			local bits = (idx - 1) % 16
+			local x = ((bit32.band(bits, 1) == 0) and -1 or 1)
+			local y = ((bit32.band(bits, 2) == 0) and -1 or 1)
+			local z = ((bit32.band(bits, 4) == 0) and -1 or 1)
+			local w = ((bit32.band(bits, 😎 == 0) and -1 or 1)
+
+			local cosW, sinW = math.cos(wAngle), math.sin(wAngle)
+			local x2 = x * cosW - w * sinW
+			local w2 = x * sinW + w * cosW
+			local z2 = z * cosW - w2 * sinW
+			local w3 = z * sinW + w2 * cosW
+
+			local perspective = 2.4 / math.max(0.8, (2.4 - w3 * 0.65))
+			local p3 = Vector3.new(x2 * perspective, y * perspective, z2 * perspective) * (r * 0.45)
+			return CFrame.Angles(theta * 0.6, theta, theta * 0.35) * p3
+		end
+
+		return Vector3.new(math.cos(theta) * r, 0, math.sin(theta) * r)
+	end
+
+	RunService.RenderStepped:Connect(function(dt)
+		local char = LocalPlayer.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if not hrp then return end
+
+		local angularVel = orbitSpeed / math.max(orbitRadius, 1)
+		orbitAngle += angularVel * dt
+		hypercubeAngle += (1.2 + angularVel * 0.35) * dt
+
+		local candidates = {}
+		for _, obj in ipairs(workspace:GetDescendants()) do
+			if obj:IsA("BasePart") and not obj.Anchored and not obj:IsDescendantOf(char) then
+				local dist = (obj.Position - hrp.Position).Magnitude
+				if dist <= math.max(orbitRadius * 2.5, 45) then
+					table.insert(candidates, obj)
+				end
+			end
+		end
+
+		local center = hrp.Position + Vector3.new(0, 2, 0)
+		for i, part in ipairs(candidates) do
+			local offset = ComputeShapeOffset(i, #candidates, orbitRadius, orbitAngle, hypercubeAngle)
+			local targetPos = center + offset
+			local delta = targetPos - part.Position
+			part.AssemblyLinearVelocity = delta * 12
+		end
+	end)
+end
+
+ExploitsTab:CreateButton({
+	Name = "Orbit Script",
+	Callback = function()
+		LoadOrbitGui()
+		Rayfield:Notify({
+			Title = "Orbit Script",
+			Content = "Opened draggable Orbit Controller.",
+			Duration = 2.5
+		})
+	end
+})
+
+-- ==========================================
+-- FLY GUI LOADER ("Fly Gui Made By Gemini Meant to fly cars")
+-- ==========================================
+local function LoadCarFlyGui()
+	if FlyGuiLoaded then return end
+	FlyGuiLoaded = true
+
+	local player = Players.LocalPlayer
+	local camera = workspace.CurrentCamera
+
+	local flying = false
+	local flySpeed = 50
+	local isMinimized = false
+	local moveInput = {
+		Forward = 0,
+		Backward = 0,
+		Left = 0,
+		Right = 0,
+		Up = 0,
+		Down = 0
+	}
+
+	local screenGui = Instance.new("ScreenGui")
+	screenGui.Name = "MercedesFlyGUI"
+	screenGui.ResetOnSpawn = false
+	screenGui.Parent = player:WaitForChild("PlayerGui")
+
+	local mainFrame = Instance.new("Frame")
+	mainFrame.Name = "MainFrame"
+	mainFrame.Size = UDim2.new(0, 260, 0, 290)
+	mainFrame.Position = UDim2.new(0.5, -130, 0.5, -145)
+	mainFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 26)
+	mainFrame.BorderSizePixel = 0
+	mainFrame.ClipsDescendants = true
+	mainFrame.Parent = screenGui
+
+	local mainCorner = Instance.new("UICorner")
+	mainCorner.CornerRadius = UDim.new(0, 14)
+	mainCorner.Parent = mainFrame
+
+	local mainStroke = Instance.new("UIStroke")
+	mainStroke.Color = Color3.fromRGB(180, 190, 200)
+	mainStroke.Thickness = 1.5
+	mainStroke.Transparency = 0.5
+	mainStroke.Parent = mainFrame
+
+	local header = Instance.new("Frame")
+	header.Name = "Header"
+	header.Size = UDim2.new(1, 0, 0, 44)
+	header.BackgroundColor3 = Color3.fromRGB(28, 31, 37)
+	header.BorderSizePixel = 0
+	header.Parent = mainFrame
+
+	local headerCorner = Instance.new("UICorner")
+	headerCorner.CornerRadius = UDim.new(0, 14)
+	headerCorner.Parent = header
+
+	local title = Instance.new("TextLabel")
+	title.Size = UDim2.new(1, -55, 1, 0)
+	title.Position = UDim2.new(0, 14, 0, 0)
+	title.BackgroundTransparency = 1
+	title.Text = "FLIGHT CONTROL"
+	title.TextColor3 = Color3.fromRGB(240, 244, 248)
+	title.Font = Enum.Font.GothamBold
+	title.TextSize = 14
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.Parent = header
+
+	local logoBtn = Instance.new("TextButton")
+	logoBtn.Name = "MercedesToggle"
+	logoBtn.Size = UDim2.new(0, 34, 0, 34)
+	logoBtn.Position = UDim2.new(1, -39, 0, 5)
+	logoBtn.BackgroundColor3 = Color3.fromRGB(35, 39, 46)
+	logoBtn.Text = ""
+	logoBtn.AutoButtonColor = false
+	logoBtn.ZIndex = 5
+	logoBtn.Parent = mainFrame
+
+	local logoCorner = Instance.new("UICorner")
+	logoCorner.CornerRadius = UDim.new(1, 0)
+	logoCorner.Parent = logoBtn
+
+	local outerRing = Instance.new("UIStroke")
+	outerRing.Color = Color3.fromRGB(225, 232, 240)
+	outerRing.Thickness = 2
+	outerRing.Parent = logoBtn
+
+	local starContainer = Instance.new("Frame")
+	starContainer.Size = UDim2.new(1, 0, 1, 0)
+	starContainer.BackgroundTransparency = 1
+	starContainer.Parent = logoBtn
+
+	for _, angle in ipairs({0, 120, 240}) do
+		local spoke = Instance.new("Frame")
+		spoke.Size = UDim2.new(0, 2, 0, 15)
+		spoke.Position = UDim2.new(0.5, 0, 0.5, 0)
+		spoke.AnchorPoint = Vector2.new(0.5, 1)
+		spoke.Rotation = angle
+		spoke.BackgroundColor3 = Color3.fromRGB(225, 232, 240)
+		spoke.BorderSizePixel = 0
+		spoke.Parent = starContainer
+	end
+
+	local content = Instance.new("Frame")
+	content.Name = "Content"
+	content.Size = UDim2.new(1, 0, 1, -44)
+	content.Position = UDim2.new(0, 0, 0, 44)
+	content.BackgroundTransparency = 1
+	content.Parent = mainFrame
+
+	local flyBtn = Instance.new("TextButton")
+	flyBtn.Size = UDim2.new(1, -24, 0, 36)
+	flyBtn.Position = UDim2.new(0, 12, 0, 10)
+	flyBtn.BackgroundColor3 = Color3.fromRGB(45, 50, 60)
+	flyBtn.Text = "FLY: OFF"
+	flyBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	flyBtn.Font = Enum.Font.GothamBold
+	flyBtn.TextSize = 14
+	flyBtn.Parent = content
+
+	local flyCorner = Instance.new("UICorner")
+	flyCorner.CornerRadius = UDim.new(0, 😎
+	flyCorner.Parent = flyBtn
+
+	local speedBox = Instance.new("TextBox")
+	speedBox.Size = UDim2.new(0.45, -15, 0, 34)
+	speedBox.Position = UDim2.new(0, 12, 0, 54)
+	speedBox.BackgroundColor3 = Color3.fromRGB(30, 33, 40)
+	speedBox.Text = tostring(flySpeed)
+	speedBox.PlaceholderText = "Speed..."
+	speedBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+	speedBox.Font = Enum.Font.GothamSemibold
+	speedBox.TextSize = 14
+	speedBox.ClearTextOnFocus = false
+	speedBox.Parent = content
+
+	local speedBoxCorner = Instance.new("UICorner")
+	speedBoxCorner.CornerRadius = UDim.new(0, 😎
+	speedBoxCorner.Parent = speedBox
+
+	local setSpeedBtn = Instance.new("TextButton")
+	setSpeedBtn.Size = UDim2.new(0.55, -15, 0, 34)
+	setSpeedBtn.Position = UDim2.new(0.45, 3, 0, 54)
+	setSpeedBtn.BackgroundColor3 = Color3.fromRGB(0, 120, 215)
+	setSpeedBtn.Text = "Set Speed"
+	setSpeedBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	setSpeedBtn.Font = Enum.Font.GothamBold
+	setSpeedBtn.TextSize = 13
+	setSpeedBtn.Parent = content
+
+	local setSpeedCorner = Instance.new("UICorner")
+	setSpeedCorner.CornerRadius = UDim.new(0, 😎
+	setSpeedCorner.Parent = setSpeedBtn
+
+	local function createDirButton(text, pos, size, keyName)
+		local btn = Instance.new("TextButton")
+		btn.Size = size
+		btn.Position = pos
+		btn.BackgroundColor3 = Color3.fromRGB(36, 40, 48)
+		btn.Text = text
+		btn.TextColor3 = Color3.fromRGB(230, 235, 240)
+		btn.Font = Enum.Font.GothamBold
+		btn.TextSize = 12
+		btn.AutoButtonColor = false
+		btn.Parent = content
+
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(0, 😎
+		corner.Parent = btn
+
+		local function setActive(active)
+			moveInput[keyName] = active and 1 or 0
+			local targetColor = active and Color3.fromRGB(0, 140, 255) or Color3.fromRGB(36, 40, 48)
+			TweenService:Create(btn, TweenInfo.new(0.15), {BackgroundColor3 = targetColor}):Play()
+		end
+
+		btn.MouseButton1Down:Connect(function() setActive(true) end)
+		btn.MouseButton1Up:Connect(function() setActive(false) end)
+		btn.MouseLeave:Connect(function() setActive(false) end)
+		btn.TouchLongPress:Connect(function() setActive(true) end)
+
+		return btn
+	end
+
+	local btnW = UDim2.new(0.333, -12, 0, 40)
+	createDirButton("UP", UDim2.new(0, 12, 0, 98), btnW, "Up")
+	createDirButton("FORWARD", UDim2.new(0.333, 4, 0, 98), btnW, "Forward")
+	createDirButton("DOWN", UDim2.new(0.666, -4, 0, 98), btnW, "Down")
+
+	createDirButton("LEFT", UDim2.new(0, 12, 0, 146), btnW, "Left")
+	createDirButton("BACKWARD", UDim2.new(0.333, 4, 0, 146), btnW, "Backward")
+	createDirButton("RIGHT", UDim2.new(0.666, -4, 0, 146), btnW, "Right")
+
+	local dragging, dragInput, dragStart, startPos
+
+	local function updateDrag(input)
+		local delta = input.Position - dragStart
+		local targetPos = UDim2.new(
+			startPos.X.Scale, startPos.X.Offset + delta.X,
+			startPos.Y.Scale, startPos.Y.Offset + delta.Y
+		)
+		TweenService:Create(mainFrame, TweenInfo.new(0.08, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			Position = targetPos
+		}):Play()
+	end
+
+	for _, dragTarget in ipairs({header, logoBtn}) do
+		dragTarget.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = true
+				dragStart = input.Position
+				startPos = mainFrame.Position
+
+				input.Changed:Connect(function()
+					if input.UserInputState == Enum.UserInputState.End then
+						dragging = false
+					end
+				end)
+			end
+		end)
+
+		dragTarget.InputChanged:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+				dragInput = input
+			end
+		end)
+	end
+
+	UserInputService.InputChanged:Connect(function(input)
+		if input == dragInput and dragging then
+			updateDrag(input)
+		end
+	end)
+
+	local expandedSize = UDim2.new(0, 260, 0, 245)
+	local minimizedSize = UDim2.new(0, 44, 0, 44)
+	mainFrame.Size = expandedSize
+
+	logoBtn.MouseButton1Click:Connect(function()
+		isMinimized = not isMinimized
+		local tweenInfo = TweenInfo.new(0.4, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+
+		if isMinimized then
+			local newPos = UDim2.new(
+				mainFrame.Position.X.Scale, mainFrame.Position.X.Offset + (260 - 44),
+				mainFrame.Position.Y.Scale, mainFrame.Position.Y.Offset
+			)
+			content.Visible = false
+			title.Visible = false
+			TweenService:Create(mainFrame, tweenInfo, {
+				Size = minimizedSize,
+				Position = newPos
+			}):Play()
+			TweenService:Create(mainCorner, tweenInfo, {CornerRadius = UDim.new(1, 0)}):Play()
+			TweenService:Create(headerCorner, tweenInfo, {CornerRadius = UDim.new(1, 0)}):Play()
+			TweenService:Create(starContainer, tweenInfo, {Rotation = 360}):Play()
+		else
+			local newPos = UDim2.new(
+				mainFrame.Position.X.Scale, mainFrame.Position.X.Offset - (260 - 44),
+				mainFrame.Position.Y.Scale, mainFrame.Position.Y.Offset
+			)
+			TweenService:Create(mainFrame, tweenInfo, {
+				Size = expandedSize,
+				Position = newPos
+			}):Play()
+			TweenService:Create(mainCorner, tweenInfo, {CornerRadius = UDim.new(0, 14)}):Play()
+			TweenService:Create(headerCorner, tweenInfo, {CornerRadius = UDim.new(0, 14)}):Play()
+			TweenService:Create(starContainer, tweenInfo, {Rotation = 0}):Play()
+			task.delay(0.18, function()
+				if not isMinimized then
+					content.Visible = true
+					title.Visible = true
+				end
+			end)
+		end
+	end)
+
+	local function applySpeed()
+		local num = tonumber(speedBox.Text)
+		if num and num >= 0 then
+			flySpeed = num
+			speedBox.Text = tostring(flySpeed)
+			TweenService:Create(setSpeedBtn, TweenInfo.new(0.15), {BackgroundColor3 = Color3.fromRGB(40, 180, 90)}):Play()
+			task.delay(0.3, function()
+				TweenService:Create(setSpeedBtn, TweenInfo.new(0.25), {BackgroundColor3 = Color3.fromRGB(0, 120, 215)}):Play()
+			end)
+		else
+			speedBox.Text = tostring(flySpeed)
+		end
+	end
+
+	setSpeedBtn.MouseButton1Click:Connect(applySpeed)
+	speedBox.FocusLost:Connect(function(enterPressed)
+		if enterPressed then applySpeed() end
+	end)
+
+	local bodyGyro, bodyVelocity
+
+	local function stopFlying()
+		flying = false
+		flyBtn.Text = "FLY: OFF"
+		TweenService:Create(flyBtn, TweenInfo.new(0.2), {BackgroundColor3 = Color3.fromRGB(45, 50, 60)}):Play()
+
+		if bodyGyro then bodyGyro:Destroy() bodyGyro = nil end
+		if bodyVelocity then bodyVelocity:Destroy() bodyVelocity = nil end
+
+		local char = player.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if hum then hum.PlatformStand = false end
+	end
+
+	local function startFlying()
+		local char = player.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if not hrp or not hum then return end
+
+		flying = true
+		flyBtn.Text = "FLY: ON"
+		TweenService:Create(flyBtn, TweenInfo.new(0.2), {BackgroundColor3 = Color3.fromRGB(0, 170, 100)}):Play()
+		hum.PlatformStand = true
+
+		bodyGyro = Instance.new("BodyGyro")
+		bodyGyro.P = 9e4
+		bodyGyro.MaxTorque = Vector3.new(9e9, 9e9, 9e9)
+		bodyGyro.CFrame = hrp.CFrame
+		bodyGyro.Parent = hrp
+
+		bodyVelocity = Instance.new("BodyVelocity")
+		bodyVelocity.Velocity = Vector3.zero
+		bodyVelocity.MaxForce = Vector3.new(9e9, 9e9, 9e9)
+		bodyVelocity.Parent = hrp
+	end
+
+	flyBtn.MouseButton1Click:Connect(function()
+		if flying then stopFlying() else startFlying() end
+	end)
+
+	RunService.RenderStepped:Connect(function()
+		if not flying or not bodyVelocity or not bodyGyro then return end
+		local char = player.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if not hrp then return end
+
+		local camCF = camera.CFrame
+		local moveDir = Vector3.zero
+
+		moveDir += camCF.LookVector * (moveInput.Forward - moveInput.Backward)
+		moveDir += camCF.RightVector * (moveInput.Right - moveInput.Left)
+		moveDir += Vector3.new(0, 1, 0) * (moveInput.Up - moveInput.Down)
+
+		if not UserInputService:GetFocusedTextBox() then
+			if UserInputService:IsKeyDown(Enum.KeyCode.W) then moveDir += camCF.LookVector end
+			if UserInputService:IsKeyDown(Enum.KeyCode.S) then moveDir -= camCF.LookVector end
+			if UserInputService:IsKeyDown(Enum.KeyCode.D) then moveDir += camCF.RightVector end
+			if UserInputService:IsKeyDown(Enum.KeyCode.A) then moveDir -= camCF.RightVector end
+			if UserInputService:IsKeyDown(Enum.KeyCode.Space) then moveDir += Vector3.new(0, 1, 0) end
+			if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then moveDir -= Vector3.new(0, 1, 0) end
+		end
+
+		if moveDir.Magnitude > 0 then
+			moveDir = moveDir.Unit * flySpeed
+		end
+
+		bodyVelocity.Velocity = moveDir
+		bodyGyro.CFrame = camCF
+	end)
+
+	player.CharacterAdded:Connect(stopFlying)
+end
+
+ExploitsTab:CreateButton({
+	Name = "Fly Gui Made By Gemini Meant to fly cars",
+	Callback = function()
+		LoadCarFlyGui()
+		Rayfield:Notify({
+			Title = "Flight Control",
+			Content = "Loaded Fly Gui Made By Gemini Meant to fly cars.",
+			Duration = 3
+		})
+	end
+})
+
+-- ==========================================
+-- RENDER, STEPPED & HEARTBEAT LOOPS
+-- ==========================================
+RunService.Stepped:Connect(function()
+	if NoclipEnabled then
+		local char = LocalPlayer.Character
+		if char then
+			for _, part in ipairs(char:GetDescendants()) do
+				if part:IsA("BasePart") and part.CanCollide then
+					if NoclipOriginalCollide[part] == nil then
+						NoclipOriginalCollide[part] = true
+					end
+					part.CanCollide = false
+				end
+			end
+		end
+	end
+end)
+
+RunService.RenderStepped:Connect(function(dt)
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+
+	-- Aimbot
+	if AimbotEnabled and UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
+		local targetPart = GetClosestAimbotTarget()
+		local cam = workspace.CurrentCamera
+		if targetPart and cam then
+			local camPos = cam.CFrame.Position
+			local targetCF = CFrame.lookAt(camPos, targetPart.Position)
+			cam.CFrame = cam.CFrame:Lerp(targetCF, 0.35)
+		end
+	end
+
+	-- Orbit Around Players
+	if OrbitPlayerEnabled and SelectedOrbitPlayer and SelectedOrbitPlayer.Character and hrp then
+		local targetHrp = SelectedOrbitPlayer.Character:FindFirstChild("HumanoidRootPart")
+		if targetHrp then
+			local spd = math.clamp(OrbitPlayerSpeed, 1, 10000)
+			local rx = math.clamp(OrbitPlayerRadiusX, 0, 5000)
+			local ry = math.clamp(OrbitPlayerRadiusY, 0, 5000)
+			local rz = math.clamp(OrbitPlayerRadiusZ, 0, 5000)
+			local avgRadius = math.max((rx + rz) * 0.5, 1)
+
+			OrbitPlayerAngle += (spd / avgRadius) * dt
+			local offset = Vector3.new(
+				math.cos(OrbitPlayerAngle) * rx,
+				ry,
+				math.sin(OrbitPlayerAngle) * rz
+			)
+			local goalPos = targetHrp.Position + offset
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			hrp.CFrame = CFrame.lookAt(goalPos, targetHrp.Position)
+		end
+	end
+
+	-- Invisible (Body Is in Underground)
+	if InvisibleUndergroundEnabled and hrp and hum then
+		local ox = math.clamp(UndergroundOffsetX, 1, 1000)
+		local oy = math.clamp(UndergroundOffsetY, 1, 1000)
+		local oz = math.clamp(UndergroundOffsetZ, 1, 1000)
+		hum.CameraOffset = Vector3.new(-ox, oy, -oz)
+		local rootJoint = hrp:FindFirstChild("RootJoint") or (char:FindFirstChild("LowerTorso") and char.LowerTorso:FindFirstChild("Root"))
+		if rootJoint and rootJoint:IsA("Motor6D") then
+			local rot = rootJoint.C0 - rootJoint.C0.Position
+			rootJoint.C0 = CFrame.new(ox, -oy, oz) * rot
+		end
+	end
+
+	-- Keep Walk Speed & Jump Power enforced while toggled ON
+	if (WalkSpeedEnabled or JumpPowerEnabled) and hum then
+		if WalkSpeedEnabled and hum.WalkSpeed ~= WalkSpeedValue then
+			hum.WalkSpeed = math.clamp(WalkSpeedValue, 1, 10000)
+		end
+		if JumpPowerEnabled then
+			hum.UseJumpPower = true
+			if hum.JumpPower ~= JumpPowerValue then
+				hum.JumpPower = math.clamp(JumpPowerValue, 1, 10000)
+			end
+		end
+	end
+end)
+
+local lastTick = 0
+local lastDwTick = 0
+RunService.Heartbeat:Connect(function()
+	local now = tick()
+	if now - lastTick >= 0.15 then
+		lastTick = now
+		if XRayEnabled then
+			UpdateXRay()
+		end
+		if PovCullEnabled then
+			UpdatePovCulling()
+		end
+	end
+
+	if now - lastDwTick >= 0.5 then
+		lastDwTick = now
+		if DwMachinesXrayEnabled then
+			UpdateDwMachinesXray()
+		end
+		if DwTwistedsXrayEnabled then
+			UpdateDwTwistedsXray()
+		end
+		if DwItemsXrayEnabled then
+			UpdateDwItemsXray()
+		end
+		if DwAutoCollectEnabled and not DwAutoCollectBusy then
+			task.spawn(RunAutoCollectStep)
+		end
+	end
+end)
+Compose
+Write to Lawrence Zeus I. Guillermo
